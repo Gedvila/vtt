@@ -4,9 +4,11 @@ import {
   importDatasetJson
 } from '../vision/gestureClassifier.js';
 
-const RECOMMENDED_SAMPLES = 150;
-const MIN_SAMPLES_PER_CLASS = 15;
-const BATCH_CAP_INCREMENT = 150;
+const TARGET_PER_HAND = 200;
+const HANDS = [
+  { id: 'left', shortLabel: 'Mão Esq.', fullLabel: 'Mão Esquerda' },
+  { id: 'right', shortLabel: 'Mão Dir.', fullLabel: 'Mão Direita' }
+];
 
 const CLASS_UI_INFO = [
   { id: 'IDLE', label: 'Neutro', hint: 'Mão relaxada ou aberta parcial' },
@@ -16,9 +18,9 @@ const CLASS_UI_INFO = [
 ];
 
 /**
- * Painel recolhível discreto de calibração de gestos (coleta de amostras,
- * treinamento no navegador com progresso/perda e exportação/importação de
- * modelo e amostras).
+ * Painel recolhível discreto de calibração bilateral de gestos:
+ * coleta 200 quadros com a mão esquerda e 200 quadros com a mão direita para cada
+ * um dos 4 gestos, treina o modelo no navegador e permite exportar/importar modelo e amostras.
  */
 export function createCalibrationPanel({
   panelEl,
@@ -31,15 +33,14 @@ export function createCalibrationPanel({
   }
 
   const dataset = {
-    IDLE: [],
-    ORBIT: [],
-    PAN: [],
-    ZOOM: []
+    IDLE: { left: [], right: [] },
+    ORBIT: { left: [], right: [] },
+    PAN: { left: [], right: [] },
+    ZOOM: { left: [], right: [] }
   };
 
   let isOpen = false;
-  let recordingClass = null;
-  let recordingTargetCount = RECOMMENDED_SAMPLES;
+  let recordingTarget = null; // { classId, handId, targetCount } | null
 
   panelEl.hidden = true;
   panelEl.innerHTML = `
@@ -52,14 +53,14 @@ export function createCalibrationPanel({
     </header>
 
     <p class="cal-intro">
-      Grave entre <strong>100 e 200 quadros</strong> de cada postura variando levemente o ângulo e a distância da mão.
+      Grave <strong>200 quadros da mão esquerda</strong> e <strong>200 quadros da mão direita</strong> para cada postura, variando levemente ângulo e distância.
     </p>
 
     <div id="cal-classes-list" class="cal-classes-list"></div>
 
     <div class="cal-train-block">
       <button type="button" id="btn-cal-train" class="btn-primary">
-        Treinar Reconhecimento
+        Treinar Reconhecimento (0 / 1600)
       </button>
       <div id="cal-progress-wrap" class="cal-progress-wrap" hidden>
         <div class="cal-progress-track">
@@ -121,66 +122,99 @@ export function createCalibrationPanel({
   }
 
   function stopRecording() {
-    if (recordingClass === null) return;
-    recordingClass = null;
+    if (!recordingTarget) return;
+    recordingTarget = null;
     syncRowsUI();
     onCollectingChange?.(false);
   }
 
-  function toggleRecording(classId) {
+  function toggleRecording(classId, handId) {
     if (classifier.isTraining()) return;
 
-    if (recordingClass === classId) {
+    if (
+      recordingTarget &&
+      recordingTarget.classId === classId &&
+      recordingTarget.handId === handId
+    ) {
       stopRecording();
       return;
     }
 
-    recordingClass = classId;
-    const currentCount = dataset[classId].length;
-    recordingTargetCount =
-      currentCount < RECOMMENDED_SAMPLES
-        ? RECOMMENDED_SAMPLES
-        : currentCount + BATCH_CAP_INCREMENT;
+    const currentCount = dataset[classId][handId].length;
+    const targetCount =
+      currentCount < TARGET_PER_HAND
+        ? TARGET_PER_HAND
+        : currentCount + TARGET_PER_HAND;
 
+    recordingTarget = { classId, handId, targetCount };
     syncRowsUI();
     onCollectingChange?.(true);
   }
 
-  // Constrói as 4 linhas de coleta
+  // Constrói os 4 cartões de gesto, cada um com gravação separada para Mão Esquerda e Mão Direita
   for (const info of CLASS_UI_INFO) {
-    const row = document.createElement('div');
-    row.className = 'cal-class-row';
-    row.innerHTML = `
-      <div class="cal-class-info">
-        <div class="cal-class-top">
+    const card = document.createElement('div');
+    card.className = 'cal-class-card';
+    card.innerHTML = `
+      <div class="cal-class-top">
+        <div>
           <strong>${info.label}</strong>
-          <span class="mono-value cal-count" data-count="${info.id}">0 / ${RECOMMENDED_SAMPLES}</span>
+          <span class="cal-class-hint"> · ${info.hint}</span>
         </div>
-        <span class="cal-class-hint">${info.hint}</span>
-        <div class="cal-mini-bar">
-          <div class="cal-mini-fill" data-bar="${info.id}"></div>
-        </div>
+        <span class="mono-value cal-count" data-total="${info.id}">0 / ${TARGET_PER_HAND * 2}</span>
       </div>
-      <div class="cal-class-btns">
-        <button type="button" class="cal-rec-btn" data-rec="${info.id}">Gravar</button>
-        <button type="button" class="cal-clear-btn" data-clear="${info.id}" title="Limpar amostras de ${info.label}">×</button>
+      <div class="cal-hands-grid">
+        ${HANDS.map(
+          (hand) => `
+          <div class="cal-hand-slot" data-slot="${info.id}-${hand.id}">
+            <div class="cal-hand-head">
+              <span class="cal-hand-label">${hand.shortLabel}</span>
+              <span class="mono-value cal-hand-count" data-count="${info.id}-${hand.id}">0/${TARGET_PER_HAND}</span>
+            </div>
+            <div class="cal-mini-bar">
+              <div class="cal-mini-fill" data-bar="${info.id}-${hand.id}"></div>
+            </div>
+            <div class="cal-hand-btns">
+              <button type="button" class="cal-rec-btn" data-rec="${info.id}-${hand.id}">Gravar</button>
+              <button type="button" class="cal-clear-btn" data-clear="${info.id}-${hand.id}" title="Limpar ${hand.fullLabel} de ${info.label}">×</button>
+            </div>
+          </div>
+        `
+        ).join('')}
       </div>
     `;
 
-    const recBtn = row.querySelector(`[data-rec="${info.id}"]`);
-    const clearBtn = row.querySelector(`[data-clear="${info.id}"]`);
-    const countEl = row.querySelector(`[data-count="${info.id}"]`);
-    const barEl = row.querySelector(`[data-bar="${info.id}"]`);
+    rowRefs[info.id] = {
+      card,
+      totalEl: card.querySelector(`[data-total="${info.id}"]`),
+      hands: {}
+    };
 
-    recBtn.addEventListener('click', () => toggleRecording(info.id));
-    clearBtn.addEventListener('click', () => {
-      if (recordingClass === info.id) stopRecording();
-      dataset[info.id] = [];
-      syncRowsUI();
-    });
+    for (const hand of HANDS) {
+      const key = `${info.id}-${hand.id}`;
+      const slotEl = card.querySelector(`[data-slot="${key}"]`);
+      const countEl = card.querySelector(`[data-count="${key}"]`);
+      const barEl = card.querySelector(`[data-bar="${key}"]`);
+      const recBtn = card.querySelector(`[data-rec="${key}"]`);
+      const clearBtn = card.querySelector(`[data-clear="${key}"]`);
 
-    rowRefs[info.id] = { row, recBtn, countEl, barEl };
-    classesListEl.appendChild(row);
+      recBtn.addEventListener('click', () => toggleRecording(info.id, hand.id));
+      clearBtn.addEventListener('click', () => {
+        if (
+          recordingTarget &&
+          recordingTarget.classId === info.id &&
+          recordingTarget.handId === hand.id
+        ) {
+          stopRecording();
+        }
+        dataset[info.id][hand.id] = [];
+        syncRowsUI();
+      });
+
+      rowRefs[info.id].hands[hand.id] = { slotEl, countEl, barEl, recBtn };
+    }
+
+    classesListEl.appendChild(card);
   }
 
   function syncModeUI() {
@@ -192,29 +226,46 @@ export function createCalibrationPanel({
   }
 
   function syncRowsUI() {
-    let allMeetMinimum = true;
+    let allHandsComplete = true;
     let totalSamples = 0;
+    const totalTarget = GESTURE_CLASSES.length * HANDS.length * TARGET_PER_HAND;
 
     for (const cls of GESTURE_CLASSES) {
-      const count = dataset[cls].length;
-      totalSamples += count;
-      if (count < MIN_SAMPLES_PER_CLASS) {
-        allMeetMinimum = false;
-      }
-
       const ref = rowRefs[cls];
-      const isRec = recordingClass === cls;
-      const pct = Math.min((count / RECOMMENDED_SAMPLES) * 100, 100);
+      const leftCount = dataset[cls].left.length;
+      const rightCount = dataset[cls].right.length;
+      const classTotal = leftCount + rightCount;
+      totalSamples += classTotal;
 
-      ref.countEl.textContent = `${count} / ${RECOMMENDED_SAMPLES}`;
-      ref.barEl.style.width = `${pct}%`;
-      ref.row.classList.toggle('is-recording', isRec);
-      ref.recBtn.textContent = isRec ? 'Parar' : 'Gravar';
-      ref.recBtn.classList.toggle('is-recording', isRec);
-      ref.recBtn.disabled = classifier.isTraining();
+      ref.totalEl.textContent = `${classTotal} / ${TARGET_PER_HAND * 2}`;
+
+      for (const hand of HANDS) {
+        const count = dataset[cls][hand.id].length;
+        if (count < TARGET_PER_HAND) {
+          allHandsComplete = false;
+        }
+
+        const handRef = ref.hands[hand.id];
+        const isRec =
+          Boolean(recordingTarget) &&
+          recordingTarget.classId === cls &&
+          recordingTarget.handId === hand.id;
+        const pct = Math.min((count / TARGET_PER_HAND) * 100, 100);
+
+        handRef.countEl.textContent = `${count}/${TARGET_PER_HAND}`;
+        handRef.barEl.style.width = `${pct}%`;
+        handRef.barEl.classList.toggle('is-complete', count >= TARGET_PER_HAND);
+        handRef.slotEl.classList.toggle('is-recording', isRec);
+        handRef.recBtn.textContent = isRec ? 'Parar' : count >= TARGET_PER_HAND ? '+200' : 'Gravar';
+        handRef.recBtn.classList.toggle('is-recording', isRec);
+        handRef.recBtn.disabled = classifier.isTraining();
+      }
     }
 
-    trainBtn.disabled = !allMeetMinimum || classifier.isTraining();
+    trainBtn.disabled = !allHandsComplete || classifier.isTraining();
+    trainBtn.textContent = allHandsComplete
+      ? `Treinar Reconhecimento (${totalSamples} quadros)`
+      : `Treinar Reconhecimento (${totalSamples} / ${totalTarget})`;
     exportDataBtn.disabled = totalSamples === 0 || classifier.isTraining();
     clearDataBtn.disabled = totalSamples === 0 || classifier.isTraining();
     syncModeUI();
@@ -222,19 +273,21 @@ export function createCalibrationPanel({
 
   /**
    * Recebe um vetor normalizado de 42 posições capturado da mão no loop principal.
-   * Quando uma classe está gravando, armazena uma cópia do vetor até atingir o lote.
+   * Quando uma mão/gesto está gravando, armazena até atingir 200 quadros do lote.
    */
   function pushNormalizedSample(normalizedVector) {
-    if (!isOpen || !recordingClass || !normalizedVector) return false;
+    if (!isOpen || !recordingTarget || !normalizedVector) return false;
 
-    const list = dataset[recordingClass];
+    const { classId, handId, targetCount } = recordingTarget;
+    const list = dataset[classId][handId];
     list.push(new Float32Array(normalizedVector));
 
-    if (list.length >= recordingTargetCount) {
-      const finishedInfo = CLASS_UI_INFO.find((item) => item.id === recordingClass);
+    if (list.length >= targetCount) {
+      const classInfo = CLASS_UI_INFO.find((item) => item.id === classId);
+      const handInfo = HANDS.find((item) => item.id === handId);
       stopRecording();
       showFeedback(
-        `Coleta de "${finishedInfo?.label || ''}" concluída (${list.length} quadros).`,
+        `Coleta concluída: ${classInfo?.label || ''} (${handInfo?.fullLabel || ''} — ${list.length} quadros).`,
         'success'
       );
     } else {
@@ -246,18 +299,25 @@ export function createCalibrationPanel({
   // --- Eventos dos botões ---
   closeBtn.addEventListener('click', () => setOpen(false));
 
+  function onWindowKeyDown(event) {
+    if (event.key === 'Escape' && isOpen) {
+      setOpen(false);
+    }
+  }
+  window.addEventListener('keydown', onWindowKeyDown);
+
   trainBtn.addEventListener('click', async () => {
     stopRecording();
     progressWrapEl.hidden = false;
     progressFillEl.style.width = '0%';
-    progressTextEl.textContent = 'Iniciando treinamento...';
+    progressTextEl.textContent = 'Iniciando treinamento bilateral...';
     syncRowsUI();
 
     try {
       const metrics = await classifier.train(dataset, {
-        minPerClass: MIN_SAMPLES_PER_CLASS,
-        epochs: 35,
-        batchSize: 16,
+        minPerHand: TARGET_PER_HAND,
+        epochs: 40,
+        batchSize: 32,
         onEpochEnd: ({ epoch, totalEpochs, loss, valAccuracy }) => {
           const pct = Math.round((epoch / totalEpochs) * 100);
           progressFillEl.style.width = `${pct}%`;
@@ -267,7 +327,7 @@ export function createCalibrationPanel({
 
       onClassifierChange?.();
       showFeedback(
-        `Calibração concluída (${metrics.totalSamples} amostras · Precisão ${Math.round(metrics.valAccuracy * 100)}%).`,
+        `Calibração concluída para ambas as mãos (${metrics.totalSamples} quadros · Precisão ${Math.round(metrics.valAccuracy * 100)}%).`,
         'success'
       );
     } catch (err) {
@@ -326,10 +386,11 @@ export function createCalibrationPanel({
       stopRecording();
       const { samples, total } = await importDatasetJson(file);
       for (const cls of GESTURE_CLASSES) {
-        dataset[cls] = samples[cls];
+        dataset[cls].left = samples[cls].left;
+        dataset[cls].right = samples[cls].right;
       }
       syncRowsUI();
-      showFeedback(`Amostras importadas (${total} quadros). Clique em Treinar.`, 'success');
+      showFeedback(`Amostras importadas (${total} quadros).`, 'success');
     } catch (err) {
       showFeedback(err instanceof Error ? err.message : 'Erro ao importar amostras.', 'error');
     }
@@ -338,7 +399,8 @@ export function createCalibrationPanel({
   clearDataBtn.addEventListener('click', () => {
     stopRecording();
     for (const cls of GESTURE_CLASSES) {
-      dataset[cls] = [];
+      dataset[cls].left = [];
+      dataset[cls].right = [];
     }
     progressWrapEl.hidden = true;
     syncRowsUI();
@@ -371,6 +433,7 @@ export function createCalibrationPanel({
   syncRowsUI();
 
   function dispose() {
+    window.removeEventListener('keydown', onWindowKeyDown);
     stopRecording();
     if (feedbackTimerId !== null) {
       clearTimeout(feedbackTimerId);
@@ -381,7 +444,7 @@ export function createCalibrationPanel({
     setOpen,
     toggleOpen,
     isOpen: () => isOpen,
-    isCollecting: () => Boolean(recordingClass),
+    isCollecting: () => Boolean(recordingTarget),
     pushNormalizedSample,
     syncModeUI,
     dispose

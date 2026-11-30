@@ -14,9 +14,9 @@ import {
   updateRuntimeState
 } from '../state.js';
 import {
-  computeGroundedY,
   createBlockMesh,
-  disposeBlockMesh
+  disposeBlockMesh,
+  snapBlockPositionToGrid
 } from './blocks.js';
 
 const SCALE_MIN = 0.2;
@@ -48,6 +48,8 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
   // --- TransformControls (compatível com Three.js r169+ via getHelper()) ---
   const transformControls = new TransformControls(camera, domElement);
   transformControls.setSpace('local');
+  transformControls.setTranslationSnap(1);
+  transformControls.setScaleSnap(0.1);
   const transformGizmo =
     typeof transformControls.getHelper === 'function'
       ? transformControls.getHelper()
@@ -93,7 +95,7 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     }
   });
 
-  // Sincronização Gizmo 3D -> Mesh -> AppState -> Painel Lateral
+  // Sincronização Gizmo 3D -> Mesh -> AppState -> Painel Lateral (sempre preso ao grid)
   transformControls.addEventListener('objectChange', () => {
     if (isApplyingStateToMesh) return;
 
@@ -102,18 +104,24 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
 
     const blockId = mesh.userData.blockId;
     const type = mesh.userData.type;
+    const blockState = getBlockById(blockId);
+    const rotationY = blockState?.rotationY ?? THREE.MathUtils.radToDeg(mesh.rotation.y);
 
     // 1. Limita escala nos 3 eixos ao intervalo fechado [0.2, 8.0]
-    const sx = THREE.MathUtils.clamp(mesh.scale.x, SCALE_MIN, SCALE_MAX);
-    const sy = THREE.MathUtils.clamp(mesh.scale.y, SCALE_MIN, SCALE_MAX);
-    const sz = THREE.MathUtils.clamp(mesh.scale.z, SCALE_MIN, SCALE_MAX);
+    const sx = roundValue(THREE.MathUtils.clamp(mesh.scale.x, SCALE_MIN, SCALE_MAX), 2);
+    const sy = roundValue(THREE.MathUtils.clamp(mesh.scale.y, SCALE_MIN, SCALE_MAX), 2);
+    const sz = roundValue(THREE.MathUtils.clamp(mesh.scale.z, SCALE_MIN, SCALE_MAX), 2);
     mesh.scale.set(sx, sy, sz);
 
-    // 2. Mantém posição XZ dentro dos limites do tabuleiro e base exatamente em y = 0
-    const px = THREE.MathUtils.clamp(mesh.position.x, -grid.halfSize, grid.halfSize);
-    const pz = THREE.MathUtils.clamp(mesh.position.z, -grid.halfSize, grid.halfSize);
-    const py = computeGroundedY(type, sy);
-    mesh.position.set(px, py, pz);
+    // 2. Mantém o bloco sempre preso ao grid (X/Z alinhados às células e base em y = 0)
+    const snappedPos = snapBlockPositionToGrid({
+      type,
+      position: mesh.position,
+      scale: { x: sx, y: sy, z: sz },
+      rotationY,
+      gridSize: appState.gridSize
+    });
+    mesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
 
     // 3. Atualiza o contorno visual do bloco selecionado
     selectionBoxHelper.setFromObject(mesh);
@@ -123,15 +131,11 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
       blockId,
       {
         position: {
-          x: roundValue(px, 3),
-          y: roundValue(py, 4),
-          z: roundValue(pz, 3)
+          x: roundValue(snappedPos.x, 3),
+          y: roundValue(snappedPos.y, 4),
+          z: roundValue(snappedPos.z, 3)
         },
-        scale: {
-          x: roundValue(sx, 2),
-          y: roundValue(sy, 2),
-          z: roundValue(sz, 2)
-        }
+        scale: { x: sx, y: sy, z: sz }
       },
       'gizmo'
     );
@@ -281,6 +285,38 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     grid.setGhostConfig(config);
   });
 
+  // Ao redimensionar o tabuleiro (N x N), re-alinha todos os blocos existentes dentro do novo grid
+  const unsubGridSize = stateEvents.on('gridSize:change', (nextGridSize) => {
+    for (const block of appState.blocks) {
+      const snappedPos = snapBlockPositionToGrid({
+        type: block.type,
+        position: block.position,
+        scale: block.scale,
+        rotationY: block.rotationY,
+        gridSize: nextGridSize
+      });
+
+      const changed =
+        Math.abs(snappedPos.x - block.position.x) > 1e-4 ||
+        Math.abs(snappedPos.y - block.position.y) > 1e-4 ||
+        Math.abs(snappedPos.z - block.position.z) > 1e-4;
+
+      if (changed) {
+        updateBlockInState(
+          block.id,
+          {
+            position: {
+              x: roundValue(snappedPos.x, 3),
+              y: roundValue(snappedPos.y, 4),
+              z: roundValue(snappedPos.z, 3)
+            }
+          },
+          'gridResize'
+        );
+      }
+    }
+  });
+
   // --- Eventos de mouse no canvas 3D ---
   function onPointerMove(event) {
     if (appState.activeTool === 'insert') {
@@ -324,13 +360,21 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
       if (!hit) return;
 
       const { type, color, rotationY } = appState.insertConfig;
+      const snappedPos = snapBlockPositionToGrid({
+        type,
+        position: hit.point,
+        scale: { x: 1.0, y: 1.0, z: 1.0 },
+        rotationY,
+        gridSize: appState.gridSize
+      });
+
       addBlockToState({
         id: generateBlockId(),
         type,
         position: {
-          x: hit.snapped.x,
-          y: computeGroundedY(type, 1),
-          z: hit.snapped.z
+          x: roundValue(snappedPos.x, 3),
+          y: roundValue(snappedPos.y, 4),
+          z: roundValue(snappedPos.z, 3)
         },
         scale: { x: 1.0, y: 1.0, z: 1.0 },
         rotationY,
@@ -390,9 +434,24 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
       } else if (appState.activeTool === 'edit' && appState.selectedBlockId) {
         const selected = getBlockById(appState.selectedBlockId);
         if (selected) {
+          const nextRotationY = ((selected.rotationY + 90) % 360 + 360) % 360;
+          const snappedPos = snapBlockPositionToGrid({
+            type: selected.type,
+            position: selected.position,
+            scale: selected.scale,
+            rotationY: nextRotationY,
+            gridSize: appState.gridSize
+          });
           updateBlockInState(
             selected.id,
-            { rotationY: selected.rotationY + 90 },
+            {
+              rotationY: nextRotationY,
+              position: {
+                x: roundValue(snappedPos.x, 3),
+                y: roundValue(snappedPos.y, 4),
+                z: roundValue(snappedPos.z, 3)
+              }
+            },
             'keyboard'
           );
         }
@@ -433,6 +492,7 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     unsubTool();
     unsubTransformMode();
     unsubInsertConfig();
+    unsubGridSize();
 
     detachSelectionVisuals();
     scene.remove(transformGizmo);

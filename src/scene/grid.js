@@ -1,10 +1,10 @@
 import * as THREE from 'three';
 import {
-  computeGroundedY,
   createGhostMesh,
   disposeBlockMesh,
   getBaseHeight,
-  getSharedGeometry
+  getSharedGeometry,
+  snapBlockPositionToGrid
 } from './blocks.js';
 
 const DEFAULT_TEXTURE_CONFIG = {
@@ -196,12 +196,18 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
 
     const oldGroundGeometry = groundGeometry;
     groundGeometry = new THREE.PlaneGeometry(currentGridSize, currentGridSize);
+    groundGeometry.computeBoundingBox();
+    groundGeometry.computeBoundingSphere();
     groundMesh.geometry = groundGeometry;
+    groundMesh.updateMatrixWorld(true);
     oldGroundGeometry.dispose();
 
     const oldBaseGeometry = baseGeometry;
     baseGeometry = new THREE.BoxGeometry(currentGridSize + 0.5, 0.35, currentGridSize + 0.5);
+    baseGeometry.computeBoundingBox();
+    baseGeometry.computeBoundingSphere();
     tabletopBase.geometry = baseGeometry;
+    tabletopBase.updateMatrixWorld(true);
     oldBaseGeometry.dispose();
 
     drawGridCanvas(gridCanvas, currentGridSize, textureConfig);
@@ -209,6 +215,19 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
 
     lastHit = null;
     ghostMesh.visible = false;
+  }
+
+  /**
+   * Calcula a posição presa ao grid atual para qualquer bloco (inserção, movimento ou edição).
+   */
+  function snapPositionForBlock({ type, position, scale, rotationY }) {
+    return snapBlockPositionToGrid({
+      type,
+      position,
+      scale,
+      rotationY,
+      gridSize: currentGridSize
+    });
   }
 
   /**
@@ -271,11 +290,13 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     }
 
     if (lastHit) {
-      ghostMesh.position.set(
-        lastHit.snapped.x,
-        computeGroundedY(ghostState.type, 1),
-        lastHit.snapped.z
-      );
+      const snappedPos = snapPositionForBlock({
+        type: ghostState.type,
+        position: lastHit.point,
+        scale: { x: 1, y: 1, z: 1 },
+        rotationY: ghostState.rotationY
+      });
+      ghostMesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
     }
   }
 
@@ -305,11 +326,13 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
       return null;
     }
 
-    ghostMesh.position.set(
-      hit.snapped.x,
-      computeGroundedY(ghostState.type, 1),
-      hit.snapped.z
-    );
+    const snappedPos = snapPositionForBlock({
+      type: ghostState.type,
+      position: hit.point,
+      scale: { x: 1, y: 1, z: 1 },
+      rotationY: ghostState.rotationY
+    });
+    ghostMesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
     ghostMesh.visible = true;
     return hit;
   }
@@ -339,6 +362,7 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     ghostMesh,
     textureConfig,
     setGridSize,
+    snapPositionForBlock,
     redrawGridTexture,
     raycastGridFromEvent,
     setGhostConfig,

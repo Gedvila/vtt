@@ -18,7 +18,7 @@ import {
 import {
   PRIMITIVE_CATALOG,
   PRIMITIVE_LIST,
-  computeGroundedY
+  snapBlockPositionToGrid
 } from '../scene/blocks.js';
 import {
   downloadMapJson,
@@ -352,10 +352,13 @@ export function createSidebar(sidebarEl) {
 
     const clamped = roundTo(clampScale(parsed), 2);
     const nextScale = { ...block.scale, [axis]: clamped };
-    const nextPosition = {
-      ...block.position,
-      y: roundTo(computeGroundedY(block.type, nextScale.y), 4)
-    };
+    const snappedPos = snapBlockPositionToGrid({
+      type: block.type,
+      position: block.position,
+      scale: nextScale,
+      rotationY: block.rotationY,
+      gridSize: appState.gridSize
+    });
 
     // Sincroniza o par slider/number imediatamente
     scaleInputs[axis].slider.value = String(clamped);
@@ -363,7 +366,14 @@ export function createSidebar(sidebarEl) {
 
     updateBlockInState(
       block.id,
-      { scale: nextScale, position: nextPosition },
+      {
+        scale: nextScale,
+        position: {
+          x: roundTo(snappedPos.x, 3),
+          y: roundTo(snappedPos.y, 4),
+          z: roundTo(snappedPos.z, 3)
+        }
+      },
       'sidebar'
     );
   }
@@ -382,7 +392,25 @@ export function createSidebar(sidebarEl) {
     const block = getBlockById(appState.selectedBlockId);
     if (!block) return;
     const normalized = ((Math.round(nextDegrees) % 360) + 360) % 360;
-    updateBlockInState(block.id, { rotationY: normalized }, 'sidebar');
+    const snappedPos = snapBlockPositionToGrid({
+      type: block.type,
+      position: block.position,
+      scale: block.scale,
+      rotationY: normalized,
+      gridSize: appState.gridSize
+    });
+    updateBlockInState(
+      block.id,
+      {
+        rotationY: normalized,
+        position: {
+          x: roundTo(snappedPos.x, 3),
+          y: roundTo(snappedPos.y, 4),
+          z: roundTo(snappedPos.z, 3)
+        }
+      },
+      'sidebar'
+    );
   }
 
   editRotSliderEl.addEventListener('input', (event) => {

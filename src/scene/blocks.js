@@ -136,6 +136,65 @@ export function computeGroundedY(type, scaleY = 1) {
   return (getBaseHeight(type) * scaleY) / 2;
 }
 
+function snapAxisToGrid(value, cellsCount, halfGrid) {
+  const effectiveCells = Math.min(Math.max(1, cellsCount), halfGrid * 2);
+  const halfSpan = effectiveCells / 2;
+  const minCenter = -halfGrid + halfSpan;
+  const maxCenter = halfGrid - halfSpan;
+
+  const clamped = Math.min(Math.max(value, minCenter), maxCenter);
+
+  // Blocos com largura par em células (2, 4, 6...) alinham o centro às linhas inteiras;
+  // blocos com largura ímpar (1, 3, 5...) alinham o centro ao meio da célula (k + 0.5).
+  const snapped =
+    effectiveCells % 2 === 0
+      ? Math.round(clamped)
+      : Math.floor(clamped) + 0.5;
+
+  return Math.min(Math.max(snapped, minCenter), maxCenter);
+}
+
+/**
+ * Calcula a posição (x, y, z) presa ao grid e dentro dos limites do tabuleiro quadrado
+ * (N x N), levando em conta as dimensões base da primitiva, a escala atual e a rotação Y.
+ */
+export function snapBlockPositionToGrid({
+  type,
+  position,
+  scale = { x: 1, y: 1, z: 1 },
+  rotationY = 0,
+  gridSize = 16
+}) {
+  const meta = getPrimitiveMetadata(type);
+  const sx = Number.isFinite(scale?.x) ? scale.x : 1;
+  const sy = Number.isFinite(scale?.y) ? scale.y : 1;
+  const sz = Number.isFinite(scale?.z) ? scale.z : 1;
+
+  const sizeX = meta.baseSize.x * sx;
+  const sizeZ = meta.baseSize.z * sz;
+
+  const rad = THREE.MathUtils.degToRad(rotationY || 0);
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+
+  const worldWidthX = absCos * sizeX + absSin * sizeZ;
+  const worldDepthZ = absSin * sizeX + absCos * sizeZ;
+
+  const cellsX = Math.max(1, Math.round(worldWidthX));
+  const cellsZ = Math.max(1, Math.round(worldDepthZ));
+
+  const halfGrid = Math.max(4, (Number(gridSize) || 16) / 2);
+
+  const rawX = Number.isFinite(position?.x) ? position.x : 0;
+  const rawZ = Number.isFinite(position?.z) ? position.z : 0;
+
+  return {
+    x: snapAxisToGrid(rawX, cellsX, halfGrid),
+    y: computeGroundedY(type, sy),
+    z: snapAxisToGrid(rawZ, cellsZ, halfGrid)
+  };
+}
+
 /**
  * Cria a mesh 3D de um bloco de mapa com geometria compartilhada e material
  * exclusivo (MeshStandardMaterial com sombras habilitadas).

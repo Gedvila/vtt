@@ -795,7 +795,7 @@ input[type='number']:focus {
   top: 86px;
   left: 50%;
   transform: translateX(-50%);
-  width: 360px;
+  width: 410px;
   max-width: calc(100vw - 24px);
   max-height: calc(100vh - 110px);
   overflow-y: auto;
@@ -873,31 +873,17 @@ input[type='number']:focus {
 .cal-classes-list {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 8px;
 }
 
-.cal-class-row {
+.cal-class-card {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
+  flex-direction: column;
+  gap: 7px;
   padding: 8px 10px;
   border-radius: var(--radius-sm);
   background: var(--surface);
   border: 1px solid var(--panel-border);
-}
-
-.cal-class-row.is-recording {
-  border-color: #ef4444;
-  background: rgba(239, 68, 68, 0.14);
-}
-
-.cal-class-info {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
 }
 
 .cal-class-top {
@@ -921,13 +907,51 @@ input[type='number']:focus {
   color: var(--text-secondary);
 }
 
+.cal-hands-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.cal-hand-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 7px;
+  border-radius: 5px;
+  background: rgba(15, 23, 42, 0.6);
+  border: 1px solid var(--panel-border);
+}
+
+.cal-hand-slot.is-recording {
+  border-color: #ef4444;
+  background: rgba(239, 68, 68, 0.16);
+}
+
+.cal-hand-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.cal-hand-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cal-hand-count {
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
 .cal-mini-bar {
   width: 100%;
   height: 4px;
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.18);
   overflow: hidden;
-  margin-top: 2px;
 }
 
 .cal-mini-fill {
@@ -937,26 +961,31 @@ input[type='number']:focus {
   transition: width 0.08s linear;
 }
 
-.cal-class-row.is-recording .cal-mini-fill {
+.cal-mini-fill.is-complete {
+  background: #22c55e;
+}
+
+.cal-hand-slot.is-recording .cal-mini-fill {
   background: #ef4444;
 }
 
-.cal-class-btns {
+.cal-hand-btns {
   display: flex;
   align-items: center;
   gap: 4px;
+  margin-top: 2px;
 }
 
 .cal-rec-btn {
-  padding: 6px 10px;
+  flex: 1;
+  padding: 5px 8px;
   border-radius: var(--radius-sm);
   border: 1px solid rgba(59, 130, 246, 0.45);
   background: var(--accent-soft);
   color: #dbeafe;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   cursor: pointer;
-  min-width: 62px;
 }
 
 .cal-rec-btn:hover:not(:disabled) {
@@ -975,13 +1004,13 @@ input[type='number']:focus {
 }
 
 .cal-clear-btn {
-  width: 24px;
-  height: 28px;
+  width: 22px;
+  height: 24px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--panel-border);
   background: transparent;
   color: var(--text-secondary);
-  font-size: 14px;
+  font-size: 13px;
   cursor: pointer;
 }
 
@@ -1090,6 +1119,23 @@ input[type='number']:focus {
 .btn-link:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+@media (max-width: 1080px) {
+  #sidebar {
+    width: 244px;
+    padding: 11px;
+  }
+
+  #hud-container {
+    min-width: 280px;
+    max-width: calc(100vw - 520px);
+    padding: 7px 10px;
+  }
+
+  .hud-legend {
+    font-size: 10px;
+  }
 }
 
 .pip-alert {

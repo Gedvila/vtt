@@ -262,7 +262,11 @@ export function createGestureClassifier() {
   }
 
   /**
-   * Treina uma nova MLP no navegador a partir do dataset coletado ({ IDLE: [...], ORBIT: [...], PAN: [...], ZOOM: [...] }).
+   * Treina uma nova MLP no navegador a partir do dataset bilateral coletado:
+   *   { IDLE: { left: [...], right: [...] }, ORBIT: ..., PAN: ..., ZOOM: ... }
+   * Treinar com 200 amostras da mão esquerda e 200 da mão direita por gesto
+   * permite que a rede aprenda a simetria horizontal (+x / -x) dos landmarks
+   * normalizados para reconhecer qualquer uma das mãos com alta precisão.
    * Garante liberação incondicional dos tensores de treino em finally.
    */
   async function train(datasetByClass, options = {}) {
@@ -270,21 +274,41 @@ export function createGestureClassifier() {
       throw new Error('Já existe um treinamento em andamento.');
     }
 
-    const minPerClass = options.minPerClass ?? 15;
-    const epochs = options.epochs ?? 35;
-    const batchSize = options.batchSize ?? 16;
+    const minPerHand = options.minPerHand ?? 200;
+    const epochs = options.epochs ?? 40;
+    const batchSize = options.batchSize ?? 32;
     const onEpochEnd = options.onEpochEnd;
 
     const pairs = [];
     for (let classIdx = 0; classIdx < GESTURE_CLASSES.length; classIdx += 1) {
       const className = GESTURE_CLASSES[classIdx];
-      const samples = datasetByClass?.[className] || [];
-      if (samples.length < minPerClass) {
-        throw new Error(
-          `Colete ao menos ${minPerClass} amostras para cada gesto antes de treinar (faltam amostras em ${className}).`
-        );
+      const entry = datasetByClass?.[className];
+
+      let leftSamples = [];
+      let rightSamples = [];
+
+      if (Array.isArray(entry)) {
+        // Retrocompatibilidade com dataset plano
+        leftSamples = entry;
+      } else if (entry && typeof entry === 'object') {
+        leftSamples = Array.isArray(entry.left) ? entry.left : [];
+        rightSamples = Array.isArray(entry.right) ? entry.right : [];
+
+        if (leftSamples.length < minPerHand || rightSamples.length < minPerHand) {
+          throw new Error(
+            `Colete ${minPerHand} quadros para a mão esquerda e ${minPerHand} para a mão direita em todos os gestos.`
+          );
+        }
+      } else {
+        throw new Error(`Amostras ausentes para o gesto ${className}.`);
       }
-      for (const vec of samples) {
+
+      for (const vec of leftSamples) {
+        if (vec && vec.length === LANDMARK_VECTOR_SIZE) {
+          pairs.push({ vec, label: classIdx });
+        }
+      }
+      for (const vec of rightSamples) {
         if (vec && vec.length === LANDMARK_VECTOR_SIZE) {
           pairs.push({ vec, label: classIdx });
         }
@@ -457,23 +481,28 @@ export function createGestureClassifier() {
 }
 
 /**
- * Exporta o dataset de amostras coletadas em formato JSON para reutilização/re-treino.
+ * Exporta o dataset bilateral (mão esquerda + mão direita) em formato JSON para reutilização.
  */
 export function exportDatasetJson(datasetByClass, filename = 'gesture-dataset.json') {
   const serializedSamples = {};
   let totalCount = 0;
 
   for (const cls of GESTURE_CLASSES) {
-    const list = datasetByClass?.[cls] || [];
-    serializedSamples[cls] = list.map((vec) =>
-      Array.from(vec, (v) => Math.round(v * 100000) / 100000)
-    );
-    totalCount += list.length;
+    const entry = datasetByClass?.[cls];
+    const leftList = Array.isArray(entry?.left) ? entry.left : [];
+    const rightList = Array.isArray(entry?.right) ? entry.right : [];
+
+    serializedSamples[cls] = {
+      left: leftList.map((vec) => Array.from(vec, (v) => Math.round(v * 100000) / 100000)),
+      right: rightList.map((vec) => Array.from(vec, (v) => Math.round(v * 100000) / 100000))
+    };
+    totalCount += leftList.length + rightList.length;
   }
 
   const payload = {
-    version: '1.0',
+    version: '2.0',
     vectorSize: LANDMARK_VECTOR_SIZE,
+    targetPerHand: 200,
     classes: GESTURE_CLASSES,
     createdAt: new Date().toISOString(),
     totalSamples: totalCount,
@@ -495,8 +524,16 @@ export function exportDatasetJson(datasetByClass, filename = 'gesture-dataset.js
   return payload;
 }
 
+function isValidVector(item) {
+  return (
+    Array.isArray(item) &&
+    item.length === LANDMARK_VECTOR_SIZE &&
+    item.every((v) => typeof v === 'number' && Number.isFinite(v))
+  );
+}
+
 /**
- * Lê e valida um arquivo JSON de dataset de gestos previamente exportado.
+ * Lê e valida um arquivo JSON de dataset de gestos (suporta formato bilateral v2.0 e legado v1.0).
  */
 export async function importDatasetJson(file) {
   if (!file) {
@@ -515,19 +552,39 @@ export async function importDatasetJson(file) {
     throw new Error('Estrutura de amostras inválida.');
   }
 
-  const imported = { IDLE: [], ORBIT: [], PAN: [], ZOOM: [] };
+  const imported = {
+    IDLE: { left: [], right: [] },
+    ORBIT: { left: [], right: [] },
+    PAN: { left: [], right: [] },
+    ZOOM: { left: [], right: [] }
+  };
   let total = 0;
 
   for (const cls of GESTURE_CLASSES) {
-    const rawList = Array.isArray(parsed.samples[cls]) ? parsed.samples[cls] : [];
-    for (const item of rawList) {
-      if (
-        Array.isArray(item) &&
-        item.length === LANDMARK_VECTOR_SIZE &&
-        item.every((v) => typeof v === 'number' && Number.isFinite(v))
-      ) {
-        imported[cls].push(new Float32Array(item));
-        total += 1;
+    const rawEntry = parsed.samples[cls];
+    if (Array.isArray(rawEntry)) {
+      // Compatibilidade com v1.0 (lista única)
+      for (const item of rawEntry) {
+        if (isValidVector(item)) {
+          imported[cls].right.push(new Float32Array(item));
+          total += 1;
+        }
+      }
+    } else if (rawEntry && typeof rawEntry === 'object') {
+      const leftArr = Array.isArray(rawEntry.left) ? rawEntry.left : [];
+      const rightArr = Array.isArray(rawEntry.right) ? rawEntry.right : [];
+
+      for (const item of leftArr) {
+        if (isValidVector(item)) {
+          imported[cls].left.push(new Float32Array(item));
+          total += 1;
+        }
+      }
+      for (const item of rightArr) {
+        if (isValidVector(item)) {
+          imported[cls].right.push(new Float32Array(item));
+          total += 1;
+        }
       }
     }
   }

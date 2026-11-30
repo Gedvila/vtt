@@ -22,7 +22,8 @@ import {
 } from './storage/mapSerializer.js';
 import {
   drawMirroredFrame,
-  initWebcam
+  initWebcam,
+  stopCapture
 } from './capture.js';
 import {
   initOpenCV,
@@ -30,6 +31,7 @@ import {
 } from './vision/opencv.js';
 import {
   detectHand,
+  disposeHandDetector,
   getTensorCount,
   initHandDetector
 } from './vision/model.js';
@@ -454,6 +456,12 @@ function bootstrap() {
     orbitControls.update();
     renderer.render(scene, camera);
     stats.end();
+  });
+  // 12. Encerramento gracioso de webcam e recursos de IA ao sair da página
+  window.addEventListener('beforeunload', () => {
+    stopCapture(videoEl);
+    disposeHandDetector();
+    gestureClassifier.dispose();
   });
 }
 
