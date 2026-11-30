@@ -7,10 +7,12 @@ import {
 } from '../state.js';
 
 /**
- * Painel recolhível de ajustes avançados no canto superior direito.
- * Começa fechado (recolhido) para manter a interface limpa ao usuário,
- * enquanto o processamento de imagem roda nos bastidores preparando a entrada
- * do reconhecimento de gestos.
+ * Painel recolhível de ajustes avançados no canto superior direito (3 pastas):
+ * 1. Aprimoramento da Câmera (opera nos bastidores por padrão)
+ * 2. Controle por Gestos (suavização, confirmação, intervalo e sensibilidades)
+ * 3. Cena e Tabuleiro (tela da câmera, grid, iluminação e telemetria de memória)
+ *
+ * Inicia fechado para manter a interface limpa ao usuário final.
  */
 export function createDebugPanel({ sceneCtx, grid }) {
   const gui = new GUI({
@@ -23,10 +25,9 @@ export function createDebugPanel({ sceneCtx, grid }) {
   gui.domElement.style.right = '12px';
   gui.domElement.style.zIndex = '35';
 
-  // --- Pasta 1: Aprimoramento da Câmera (opera nos bastidores por padrão) ---
+  // --- Pasta 1: Aprimoramento da Câmera ---
   const imageFolder = gui.addFolder('Aprimoramento da Câmera');
   const pdiProxy = { ...appState.pdiConfig };
-
   const pdiControllers = {};
 
   pdiControllers.enabled = imageFolder
@@ -107,14 +108,58 @@ export function createDebugPanel({ sceneCtx, grid }) {
 
   imageFolder.close();
 
-  // --- Pasta 2: Cena e Tabuleiro ---
+  // --- Pasta 2: Controle por Gestos ---
+  const gesturesFolder = gui.addFolder('Controle por Gestos');
+  const visionProxy = { ...appState.visionConfig };
+  const visionControllers = {};
+
+  visionControllers.gesturesEnabled = gesturesFolder
+    .add(visionProxy, 'gesturesEnabled')
+    .name('Gestos Ativos')
+    .onChange((val) => updateVisionConfig({ gesturesEnabled: val }));
+
+  visionControllers.inferenceInterval = gesturesFolder
+    .add(visionProxy, 'inferenceInterval', 1, 4, 1)
+    .name('Intervalo de Leitura')
+    .onChange((val) => updateVisionConfig({ inferenceInterval: Number(val) }));
+
+  visionControllers.emaAlpha = gesturesFolder
+    .add(visionProxy, 'emaAlpha', 0.05, 0.8, 0.01)
+    .name('Suavização')
+    .onChange((val) => updateVisionConfig({ emaAlpha: val }));
+
+  visionControllers.debounceFrames = gesturesFolder
+    .add(visionProxy, 'debounceFrames', 1, 15, 1)
+    .name('Quadros p/ Confirmar')
+    .onChange((val) => updateVisionConfig({ debounceFrames: Number(val) }));
+
+  visionControllers.orbitSensitivity = gesturesFolder
+    .add(visionProxy, 'orbitSensitivity', 0.5, 10.0, 0.05)
+    .name('Sensibilidade Giro')
+    .onChange((val) => updateVisionConfig({ orbitSensitivity: val }));
+
+  visionControllers.panSensitivity = gesturesFolder
+    .add(visionProxy, 'panSensitivity', 2.0, 30.0, 0.2)
+    .name('Sensibilidade Mover')
+    .onChange((val) => updateVisionConfig({ panSensitivity: val }));
+
+  visionControllers.zoomSensitivity = gesturesFolder
+    .add(visionProxy, 'zoomSensitivity', 4.0, 30.0, 0.2)
+    .name('Sensibilidade Zoom')
+    .onChange((val) => updateVisionConfig({ zoomSensitivity: val }));
+
+  gesturesFolder.close();
+
+  // --- Pasta 3: Cena e Tabuleiro (+ Telemetria) ---
   const sceneFolder = gui.addFolder('Cena e Tabuleiro');
   const sceneProxy = {
     show3DPdiMonitor: appState.visionConfig.show3DPdiMonitor,
     showGridLines: grid?.textureConfig?.showGridLines ?? true,
     showCoordinates: grid?.textureConfig?.showCoordinates ?? true,
     keyLightIntensity: sceneCtx?.lights?.keyLight?.intensity ?? 1.3,
-    visionStatus: appState.runtime.opencvReady ? 'Ativo' : 'Iniciando...'
+    visionStatus: appState.runtime.opencvReady ? 'Ativo' : 'Iniciando...',
+    handStatus: appState.runtime.tfReady ? 'Ativa' : 'Carregando...',
+    tensorCount: appState.runtime.tensorCount
   };
 
   const monitorCtrl = sceneFolder
@@ -149,6 +194,16 @@ export function createDebugPanel({ sceneCtx, grid }) {
     .name('Processamento')
     .disable();
 
+  const handStatusCtrl = sceneFolder
+    .add(sceneProxy, 'handStatus')
+    .name('Leitura de Mão')
+    .disable();
+
+  const tensorCountCtrl = sceneFolder
+    .add(sceneProxy, 'tensorCount')
+    .name('Memória (Tensores)')
+    .disable();
+
   sceneFolder.close();
 
   // Mantém o painel recolhido por padrão para não poluir a tela do usuário
@@ -163,13 +218,21 @@ export function createDebugPanel({ sceneCtx, grid }) {
   });
 
   const unsubVision = stateEvents.on('visionConfig:change', (nextVision) => {
+    Object.assign(visionProxy, nextVision);
+    for (const ctrl of Object.values(visionControllers)) {
+      ctrl.updateDisplay();
+    }
     sceneProxy.show3DPdiMonitor = nextVision.show3DPdiMonitor;
     monitorCtrl.updateDisplay();
   });
 
   const unsubRuntime = stateEvents.on('runtime:change', (rt) => {
     sceneProxy.visionStatus = rt.opencvReady ? 'Ativo' : 'Iniciando...';
+    sceneProxy.handStatus = rt.tfReady ? 'Ativa' : 'Carregando...';
+    sceneProxy.tensorCount = rt.tensorCount;
     visionStatusCtrl.updateDisplay();
+    handStatusCtrl.updateDisplay();
+    tensorCountCtrl.updateDisplay();
   });
 
   function dispose() {
@@ -183,6 +246,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
     gui,
     folders: {
       pdi: imageFolder,
+      gestures: gesturesFolder,
       scene: sceneFolder
     },
     dispose

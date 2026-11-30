@@ -10,7 +10,9 @@ import {
 import { createSceneContext } from './scene/scene.js';
 import { createGridSystem } from './scene/grid.js';
 import { createMapEditor } from './scene/editor.js';
+import { applyGestureToCamera } from './scene/cameraController.js';
 import { createSidebar } from './ui/sidebar.js';
+import { createHud } from './ui/hud.js';
 import { createDebugPanel } from './ui/debugPanel.js';
 import {
   loadFromLocalStorage,
@@ -24,6 +26,12 @@ import {
   initOpenCV,
   processFrame
 } from './vision/opencv.js';
+import {
+  detectHand,
+  getTensorCount,
+  initHandDetector
+} from './vision/model.js';
+import { createGestureRecognizer } from './vision/gestures.js';
 
 const VISION_WIDTH = 320;
 const VISION_HEIGHT = 240;
@@ -58,18 +66,22 @@ function drawMonitorPlaceholder(canvas, title, subtitle) {
 }
 
 /**
- * Bootstrap (Marcos 1, 2 e 3):
- * - Solicita acesso à webcam imediatamente ao abrir a aplicação
- * - Cena 3D, grid 16x16 dinâmico, editor no mouse/teclado e persistência de mapas
- * - Pré-processamento silencioso da câmera nos bastidores (pdiOutputCanvas para o Marco 4)
+ * Bootstrap completo (Marcos 1 a 4):
+ * - Solicita acesso à webcam imediatamente ao abrir a página
+ * - Cena 3D, grid 16x16 dinâmico, editor completo no mouse/teclado e persistência local
+ * - Pré-processamento silencioso da câmera em 320x240 alimentando o detector de 1 mão
+ * - Classificador geométrico (Punho: Orbitar, Palma: Mover, Pinça: Zoom) com EMA e debounce
+ * - Controle esférico de câmera sincronizado com OrbitControls e bloqueado durante TransformControls
  */
 function bootstrap() {
   const canvasContainer = document.getElementById('canvas-container');
   const sidebarEl = document.getElementById('sidebar');
+  const hudEl = document.getElementById('hud-container');
   const displayCanvas = document.getElementById('pdi-display-canvas');
+  const pipOverlayCanvas = document.getElementById('pip-overlay-canvas');
   const videoEl = document.getElementById('vision-video');
 
-  if (!canvasContainer || !sidebarEl || !displayCanvas || !videoEl) {
+  if (!canvasContainer || !sidebarEl || !hudEl || !displayCanvas || !videoEl) {
     throw new Error('Elementos obrigatórios do DOM não encontrados.');
   }
 
@@ -122,7 +134,7 @@ function bootstrap() {
   captureCanvas.height = VISION_HEIGHT;
   captureCanvas.getContext('2d', { willReadFrequently: true });
 
-  // Canvas pré-processado nos bastidores (iluminação + suavização) para o Marco 4
+  // Canvas pré-processado nos bastidores (iluminação + suavização) que alimenta o detector de mão
   const pdiOutputCanvas = document.createElement('canvas');
   pdiOutputCanvas.width = VISION_WIDTH;
   pdiOutputCanvas.height = VISION_HEIGHT;
@@ -130,6 +142,11 @@ function bootstrap() {
 
   displayCanvas.width = VISION_WIDTH;
   displayCanvas.height = VISION_HEIGHT;
+  if (pipOverlayCanvas) {
+    pipOverlayCanvas.width = VISION_WIDTH;
+    pipOverlayCanvas.height = VISION_HEIGHT;
+  }
+
   drawMonitorPlaceholder(
     displayCanvas,
     'Câmera',
@@ -138,8 +155,46 @@ function bootstrap() {
 
   sceneCtx.attachPdiMonitor(displayCanvas, appState.visionConfig.show3DPdiMonitor);
 
-  // 8. Painel recolhível de ajustes avançados (inicia fechado)
+  // 8. Reconhecedor de gestos, HUD superior central e painel recolhível de ajustes
+  const gestureRecognizer = createGestureRecognizer();
+  let pendingGestureFrame = null;
+
+  function resetGesturePipeline() {
+    gestureRecognizer.reset();
+    pendingGestureFrame = null;
+    hud.clearHandOverlay();
+    updateRuntimeState({
+      currentGesture: 'IDLE',
+      pendingGesture: 'IDLE',
+      debounceProgress: 0
+    });
+  }
+
+  const hud = createHud({
+    hudEl,
+    overlayCanvas: pipOverlayCanvas,
+    onToggleGestures: (enabled) => {
+      if (!enabled) {
+        resetGesturePipeline();
+      }
+    }
+  });
+
   createDebugPanel({ sceneCtx, grid });
+
+  // Reseta gestos caso sejam desativados pelo painel avançado ou durante arraste de peça
+  stateEvents.on('visionConfig:change', (nextVision) => {
+    if (!nextVision.gesturesEnabled) {
+      resetGesturePipeline();
+    }
+  });
+
+  stateEvents.on('runtime:change', (rt) => {
+    if (rt.isTransformDragging) {
+      gestureRecognizer.reset();
+      pendingGestureFrame = null;
+    }
+  });
 
   // 9. Status e fallback discreto da prévia da câmera (PiP)
   const pipStatusBadgeEl = document.getElementById('pip-status-badge');
@@ -150,6 +205,8 @@ function bootstrap() {
   let lastVideoTime = -1;
   let hasCapturedFrame = false;
   let pdiConfigDirty = false;
+  let processedFrameCount = 0;
+  let handInferenceInFlight = false;
 
   function setPipStatus(label, variant) {
     if (!pipStatusBadgeEl) return;
@@ -173,12 +230,15 @@ function bootstrap() {
       lastVideoTime = -1;
       updateVisionConfig({ webcamAvailable: true });
       setPipAlert(null);
+      hud.setNotice(null);
       if (pipRetryBarEl) pipRetryBarEl.hidden = true;
       setPipStatus('Câmera ativa', 'ok');
     } else {
       updateVisionConfig({ webcamAvailable: false });
+      resetGesturePipeline();
       setPipStatus('Sem câmera', 'warn');
       setPipAlert(result.error);
+      hud.setNotice('Câmera indisponível — usando mouse e teclado normalmente.');
       if (pipRetryBarEl) pipRetryBarEl.hidden = false;
       drawMonitorPlaceholder(
         displayCanvas,
@@ -193,7 +253,6 @@ function bootstrap() {
     pdiConfigDirty = true;
   });
 
-  // Trata o resultado da solicitação imediata da webcam feita no início do bootstrap
   initialWebcamPromise.then(applyWebcamResult);
 
   pipRetryBtn?.addEventListener('click', () => {
@@ -202,7 +261,7 @@ function bootstrap() {
     initWebcam(videoEl, VISION_WIDTH, VISION_HEIGHT).then(applyWebcamResult);
   });
 
-  // 10. Inicialização assíncrona do processamento de imagem em segundo plano
+  // 10. Inicialização assíncrona do pré-processamento de imagem e da detecção de mão
   initOpenCV()
     .then(() => {
       updateRuntimeState({ opencvReady: true });
@@ -214,7 +273,64 @@ function bootstrap() {
       setPipAlert('Aprimoramento de imagem indisponível. O editor segue funcionando normalmente.');
     });
 
-  // 11. Loop principal de renderização
+  initHandDetector()
+    .then(() => {
+      updateRuntimeState({
+        tfReady: true,
+        tensorCount: getTensorCount()
+      });
+    })
+    .catch((err) => {
+      console.error('[main] Falha ao iniciar detecção de gestos:', err);
+      updateRuntimeState({ tfReady: false });
+      hud.setNotice('Controle por gestos indisponível. O editor segue funcionando via mouse.');
+    });
+
+  /**
+   * Dispara inferência assíncrona sobre o canvas pré-processado (pdiOutputCanvas)
+   * sem travar o loop de renderização 3D, respeitando o throttling configurável.
+   */
+  function scheduleHandInference(sourceCanvas) {
+    if (
+      handInferenceInFlight ||
+      !appState.runtime.tfReady ||
+      !appState.visionConfig.gesturesEnabled ||
+      appState.runtime.isTransformDragging
+    ) {
+      return;
+    }
+
+    const interval = Math.max(1, Math.round(appState.visionConfig.inferenceInterval || 2));
+    if (processedFrameCount % interval !== 0) {
+      return;
+    }
+
+    handInferenceInFlight = true;
+    detectHand(sourceCanvas)
+      .then((keypoints) => {
+        if (!appState.visionConfig.gesturesEnabled || appState.runtime.isTransformDragging) {
+          hud.clearHandOverlay();
+          return;
+        }
+
+        const gestureFrame = gestureRecognizer.update(keypoints, appState.visionConfig);
+        pendingGestureFrame = gestureFrame;
+
+        hud.drawHandOverlay(keypoints, gestureFrame.state);
+
+        updateRuntimeState({
+          currentGesture: gestureFrame.state,
+          pendingGesture: gestureFrame.pendingState,
+          debounceProgress: gestureFrame.debounceProgress,
+          tensorCount: getTensorCount()
+        });
+      })
+      .finally(() => {
+        handInferenceInFlight = false;
+      });
+  }
+
+  // 11. Loop principal de renderização (renderer.setAnimationLoop)
   renderer.setAnimationLoop(() => {
     stats.begin();
 
@@ -229,9 +345,9 @@ function bootstrap() {
             lastVideoTime = videoEl.currentTime;
             hasCapturedFrame = true;
             pdiConfigDirty = false;
+            processedFrameCount += 1;
 
             // Processa nos bastidores para pdiOutputCanvas e atualiza displayCanvas
-            // (por padrão exibe a câmera limpa em displayCanvas)
             const { ok } = processFrame(
               captureCanvas,
               pdiOutputCanvas,
@@ -240,6 +356,8 @@ function bootstrap() {
             );
             if (ok) {
               sceneCtx.updatePdiMonitorTexture();
+              // Fluxo real encadeado: Captura -> Pré-processamento -> Detecção de Mão
+              scheduleHandInference(pdiOutputCanvas);
             }
           }
         } else if (pdiConfigDirty && hasCapturedFrame) {
@@ -255,13 +373,20 @@ function bootstrap() {
           }
         }
       } else if (hasNewVideoFrame) {
-        // Enquanto o processamento inicializa, já exibe a câmera limpa
+        // Enquanto o módulo de imagem inicializa, já exibe a câmera limpa
         const drew = drawMirroredFrame(videoEl, displayCanvas);
         if (drew) {
           lastVideoTime = videoEl.currentTime;
           sceneCtx.updatePdiMonitorTexture();
         }
       }
+    }
+
+    // Consome o último GestureFrame uma única vez sincronizado com o frame de renderização
+    if (pendingGestureFrame) {
+      const frameToApply = pendingGestureFrame;
+      pendingGestureFrame = null;
+      applyGestureToCamera(frameToApply, camera, orbitControls, appState.visionConfig);
     }
 
     orbitControls.update();

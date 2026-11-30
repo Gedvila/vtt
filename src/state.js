@@ -55,9 +55,9 @@ export const initialState = {
     inferenceInterval: 2,            // rodar TF.js a cada N frames (1 a 4)
     emaAlpha: 0.28,                  // suavização espacial (0.05 a 0.8)
     debounceFrames: 6,               // frames consecutivos para confirmar troca de estado
-    orbitSensitivity: 3.2,
-    panSensitivity: 12.0,
-    zoomSensitivity: 18.0,
+    orbitSensitivity: 3.68,          // +15% sobre 3.2
+    panSensitivity: 13.8,            // +15% sobre 12.0
+    zoomSensitivity: 14.4,           // -20% sobre 18.0
     show3DPdiMonitor: true           // exibe painel com CanvasTexture do OpenCV na cena 3D
   },
 

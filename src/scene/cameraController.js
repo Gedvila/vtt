@@ -35,9 +35,9 @@ export function applyGestureToCamera(gestureFrame, camera, orbitControls, vision
   if (gestureFrame.state === 'IDLE') return;
 
   const { state, deltaX, deltaY, deltaZoom } = gestureFrame;
-  const orbitSensitivity = Number(visionConfig.orbitSensitivity) || 3.2;
-  const panSensitivity = Number(visionConfig.panSensitivity) || 12.0;
-  const zoomSensitivity = Number(visionConfig.zoomSensitivity) || 18.0;
+  const orbitSensitivity = Number(visionConfig.orbitSensitivity) || 3.68;
+  const panSensitivity = Number(visionConfig.panSensitivity) || 13.8;
+  const zoomSensitivity = Number(visionConfig.zoomSensitivity) || 14.4;
 
   if (state === 'ORBIT') {
     if (deltaX === 0 && deltaY === 0) return;

@@ -13,8 +13,8 @@
       <!-- Painel lateral esquerdo (~270px, populado por src/ui/sidebar.js) -->
       <aside id="sidebar" aria-label="Painel do Editor"></aside>
 
-      <!-- Container reservado para o Marco 4 (HUD superior central de gestos) -->
-      <div id="hud-container" hidden></div>
+      <!-- HUD superior central de gestos (populado por src/ui/hud.js) -->
+      <section id="hud-container" aria-label="Controle por Gestos"></section>
 
       <!-- Prévia discreta da câmera (Canto Inferior Direito, 240x180) -->
       <section id="pip-container" aria-label="Prévia da Câmera">
@@ -25,6 +25,7 @@
 
         <div class="pip-stage">
           <canvas id="pdi-display-canvas" width="320" height="240"></canvas>
+          <canvas id="pip-overlay-canvas" width="320" height="240"></canvas>
           <div id="pip-alert" class="pip-alert" hidden></div>
         </div>
 

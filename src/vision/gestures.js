@@ -1,6 +1,7 @@
 /**
  * Classificador geométrico determinístico de 1 mão, máquina de estados com
- * debounce temporal, suavização exponencial (EMA) e deadzone (Seção 6.4).
+ * histerese, debounce temporal, suavização exponencial (EMA), deadzone e
+ * proteção anti-pico (Seção 6.4).
  *
  * Índices dos 21 landmarks MediaPipe utilizados:
  *  0: Punho (wrist)
@@ -12,56 +13,65 @@
  */
 
 const MIN_PALM_SIZE = 0.03;
-const EXTENSION_RATIO = 1.15;
-const ORBIT_INDEX_CURL_RATIO = 1.05;
-const PINCH_ACTIVE_THRESHOLD = 0.45;
-const FIST_INDEX_PROXIMITY_RATIO = 0.45;
 
 const ANCHOR_DEADZONE = 0.0025;
-const ZOOM_DEADZONE = 0.008;
+const ZOOM_DEADZONE = 0.012;
+
+const MAX_ANCHOR_DELTA = 0.12;
+const MAX_ZOOM_DELTA = 0.10;
 
 function dist2D(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);
 }
 
-/**
- * Verifica se um dedo (TIP / PIP) está estendido comparando as distâncias
- * euclidianas até o punho (kp[0]). A razão 1.15 torna o teste invariante à escala.
- */
-function isFingerExtended(kp, tipIdx, pipIdx) {
-  const tipDist = dist2D(kp[tipIdx], kp[0]);
-  const pipDist = dist2D(kp[pipIdx], kp[0]);
-  return tipDist > pipDist * EXTENSION_RATIO;
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
 }
 
 /**
- * Classifica a postura bruta de 1 mão conforme a tabela determinística da Seção 6.4:
- * - PAN   (Palma Aberta): 4 dedos estendidos
- * - ZOOM  (Pinça Ativa): médio/anelar/mínimo dobrados e (indicador estendido ou pinça < 0.45),
- *                        excluindo punho fechado onde dist(kp[8], kp[5]) / palmSize < 0.45
- * - ORBIT (Punho Fechado): 4 dedos dobrados e dist(kp[8], kp[0]) < dist(kp[6], kp[0]) * 1.05
- * - IDLE  (Neutro / Sem mão / Ambíguo)
+ * Razão radial invariante à escala entre ponta (TIP) e articulação (PIP)
+ * relativas ao punho (kp[0]). Valores > 1.15 indicam dedo claramente estendido;
+ * valores < 1.05 indicam dedo dobrado/recolhido.
  */
-function classifyRawPosture(keypoints) {
+function fingerExtensionRatio(kp, tipIdx, pipIdx) {
+  const tipDist = dist2D(kp[tipIdx], kp[0]);
+  const pipDist = Math.max(dist2D(kp[pipIdx], kp[0]), 1e-5);
+  return tipDist / pipDist;
+}
+
+/**
+ * Classifica a postura bruta de 1 mão com histerese dependente do estado atual
+ * para eliminar oscilações entre Punho (ORBIT), Pinça (ZOOM) e Palma (PAN):
+ *
+ * 1. PAN   (Palma Aberta): 4 dedos estendidos.
+ * 2. ORBIT (Punho Fechado): avaliado ANTES do ZOOM quando os 4 dedos estão
+ *    claramente recolhidos ao punho, impedindo que o polegar encostado no
+ *    indicador durante o punho dispare ZOOM indevidamente.
+ * 3. ZOOM  (Pinça Ativa): anelar/mínimo (e médio) dobrados com o indicador
+ *    projetado para fora em pinça aberta ou fechada. Histerese mantém ZOOM
+ *    estável mesmo quando a pinça encosta ou o dedo médio relaxa levemente.
+ * 4. IDLE  (Neutro / Sem mão / Postura ambígua).
+ */
+function classifyRawPosture(keypoints, currentState) {
   if (!Array.isArray(keypoints) || keypoints.length < 21) {
-    return { rawState: 'IDLE', palmSize: 0, pinchRatio: 0, rawAnchor: null };
+    return { rawState: 'IDLE', hasHand: false, palmSize: 0, pinchRatio: 0, rawAnchor: null };
   }
 
   // Referência de escala invariante à distância da câmera: punho (0) até base do dedo médio (9)
   const palmSize = dist2D(keypoints[0], keypoints[9]);
   if (palmSize < MIN_PALM_SIZE) {
-    return { rawState: 'IDLE', palmSize, pinchRatio: 0, rawAnchor: null };
+    return { rawState: 'IDLE', hasHand: false, palmSize, pinchRatio: 0, rawAnchor: null };
   }
 
-  const indexExt = isFingerExtended(keypoints, 8, 6);
-  const middleExt = isFingerExtended(keypoints, 12, 10);
-  const ringExt = isFingerExtended(keypoints, 16, 14);
-  const pinkyExt = isFingerExtended(keypoints, 20, 18);
+  const indexRatio = fingerExtensionRatio(keypoints, 8, 6);
+  const middleRatio = fingerExtensionRatio(keypoints, 12, 10);
+  const ringRatio = fingerExtensionRatio(keypoints, 16, 14);
+  const pinkyRatio = fingerExtensionRatio(keypoints, 20, 18);
 
   // Abertura de pinça entre ponta do polegar (4) e ponta do indicador (8), normalizada pela palma
   const pinchRatio = dist2D(keypoints[4], keypoints[8]) / palmSize;
 
-  // Distância da ponta do indicador (8) até sua base MCP (5) para distinguir pinça de punho fechado
+  // Distância da ponta do indicador (8) até sua base MCP (5) normalizada pela palma
   const indexTipToMcpRatio = dist2D(keypoints[8], keypoints[5]) / palmSize;
 
   // Âncora geométrica estável: ponto médio entre o punho (0) e a base do dedo médio (9)
@@ -70,28 +80,73 @@ function classifyRawPosture(keypoints) {
     y: (keypoints[0].y + keypoints[9].y) * 0.5
   };
 
-  // 1. Palma Aberta -> PAN
-  if (indexExt && middleExt && ringExt && pinkyExt) {
-    return { rawState: 'PAN', palmSize, pinchRatio, rawAnchor };
+  // 1. Palma Aberta -> PAN (com histerese ao já estar em PAN)
+  const panThreshold = currentState === 'PAN' ? 1.07 : 1.15;
+  if (
+    indexRatio > panThreshold &&
+    middleRatio > panThreshold &&
+    ringRatio > panThreshold &&
+    pinkyRatio > panThreshold
+  ) {
+    return { rawState: 'PAN', hasHand: true, palmSize, pinchRatio, rawAnchor };
   }
 
-  // 2. Pinça Ativa -> ZOOM (excluindo punho totalmente fechado)
-  const otherThreeFolded = !middleExt && !ringExt && !pinkyExt;
-  const isTightFistIndex = indexTipToMcpRatio < FIST_INDEX_PROXIMITY_RATIO;
-  if (otherThreeFolded && (indexExt || pinchRatio < PINCH_ACTIVE_THRESHOLD) && !isTightFistIndex) {
-    return { rawState: 'ZOOM', palmSize, pinchRatio, rawAnchor };
+  // 2. Se já está em ZOOM, aplica histerese antes de deixar cair para ORBIT/IDLE:
+  //    mantém ZOOM enquanto anelar/mínimo estiverem dobrados, médio não totalmente estendido
+  //    e indicador não recolhido em punho fechado.
+  if (currentState === 'ZOOM') {
+    const stillZoomPosture =
+      ringRatio < 1.15 &&
+      pinkyRatio < 1.15 &&
+      middleRatio < 1.24 &&
+      indexRatio > 1.00 &&
+      indexTipToMcpRatio > 0.42;
+
+    if (stillZoomPosture) {
+      return { rawState: 'ZOOM', hasHand: true, palmSize, pinchRatio, rawAnchor };
+    }
   }
 
-  // 3. Punho Fechado -> ORBIT
-  const allFourFolded = !indexExt && otherThreeFolded;
-  const indexTightlyCurled =
-    dist2D(keypoints[8], keypoints[0]) < dist2D(keypoints[6], keypoints[0]) * ORBIT_INDEX_CURL_RATIO;
-  if (allFourFolded && indexTightlyCurled) {
-    return { rawState: 'ORBIT', palmSize, pinchRatio, rawAnchor };
+  // 3. Punho Fechado -> ORBIT (avaliado antes de entrar em ZOOM para evitar conflito!)
+  if (currentState === 'ORBIT') {
+    const stillFist =
+      indexRatio < 1.12 &&
+      middleRatio < 1.12 &&
+      ringRatio < 1.12 &&
+      pinkyRatio < 1.12;
+    if (stillFist) {
+      return { rawState: 'ORBIT', hasHand: true, palmSize, pinchRatio, rawAnchor };
+    }
+  } else {
+    const enterFist =
+      indexRatio < 1.04 &&
+      middleRatio < 1.08 &&
+      ringRatio < 1.08 &&
+      pinkyRatio < 1.08 &&
+      (indexRatio < 1.0 || indexTipToMcpRatio < 0.68);
+    if (enterFist) {
+      return { rawState: 'ORBIT', hasHand: true, palmSize, pinchRatio, rawAnchor };
+    }
   }
 
-  // 4. Postura intermediária / ambígua -> IDLE
-  return { rawState: 'IDLE', palmSize, pinchRatio, rawAnchor };
+  // 4. Pinça Ativa -> ZOOM (médio, anelar e mínimo dobrados; indicador projetado em pinça)
+  const otherThreeFolded =
+    middleRatio < 1.12 &&
+    ringRatio < 1.12 &&
+    pinkyRatio < 1.12;
+
+  const indexOpenForPinch = indexRatio > 1.12;
+  const indexClosedPinchArc =
+    indexRatio > 1.04 &&
+    pinchRatio < 0.48 &&
+    indexTipToMcpRatio > 0.48;
+
+  if (otherThreeFolded && (indexOpenForPinch || indexClosedPinchArc)) {
+    return { rawState: 'ZOOM', hasHand: true, palmSize, pinchRatio, rawAnchor };
+  }
+
+  // 5. Postura intermediária / ambígua -> IDLE
+  return { rawState: 'IDLE', hasHand: true, palmSize, pinchRatio, rawAnchor };
 }
 
 /**
@@ -122,12 +177,16 @@ export function createGestureRecognizer() {
    * { state, pendingState, debounceProgress, deltaX, deltaY, deltaZoom, anchor, pinchRatio }
    */
   function update(keypoints, visionConfig = {}) {
-    const emaAlpha = Math.min(Math.max(Number(visionConfig.emaAlpha) || 0.28, 0.05), 0.8);
+    const emaAlpha = clamp(Number(visionConfig.emaAlpha) || 0.28, 0.05, 0.8);
+    const pinchAlpha = clamp(emaAlpha * 0.72, 0.04, 0.6);
     const debounceFrames = Math.max(Math.round(Number(visionConfig.debounceFrames) || 6), 1);
 
-    const { rawState, pinchRatio, rawAnchor } = classifyRawPosture(keypoints);
+    const { rawState, hasHand, pinchRatio, rawAnchor } = classifyRawPosture(
+      keypoints,
+      confirmedState
+    );
 
-    // 1. Suavização exponencial (EMA) da âncora e da abertura de pinça
+    // 1. Suavização exponencial (EMA) da âncora da palma e da abertura de pinça
     if (rawAnchor) {
       if (!smoothAnchor) {
         smoothAnchor = { x: rawAnchor.x, y: rawAnchor.y };
@@ -141,7 +200,7 @@ export function createGestureRecognizer() {
       if (smoothPinch === null) {
         smoothPinch = pinchRatio;
       } else {
-        smoothPinch = emaAlpha * pinchRatio + (1 - emaAlpha) * smoothPinch;
+        smoothPinch = pinchAlpha * pinchRatio + (1 - pinchAlpha) * smoothPinch;
       }
     } else {
       smoothAnchor = null;
@@ -149,6 +208,12 @@ export function createGestureRecognizer() {
     }
 
     // 2. Máquina de estados com debounce temporal
+    //    Retorno a IDLE quando a mão sai do quadro usa debounce curto (<= 3 frames)
+    //    para interromper o movimento da câmera imediatamente ao abaixar a mão.
+    const requiredFrames = !hasHand && rawState === 'IDLE'
+      ? Math.min(debounceFrames, 3)
+      : debounceFrames;
+
     let stateJustChanged = false;
     let debounceProgress = 0;
 
@@ -164,9 +229,9 @@ export function createGestureRecognizer() {
         pendingFrames = 1;
       }
 
-      debounceProgress = Math.min(pendingFrames / debounceFrames, 1);
+      debounceProgress = Math.min(pendingFrames / requiredFrames, 1);
 
-      if (pendingFrames >= debounceFrames) {
+      if (pendingFrames >= requiredFrames) {
         confirmedState = rawState;
         pendingState = confirmedState;
         pendingFrames = 0;
@@ -175,7 +240,7 @@ export function createGestureRecognizer() {
       }
     }
 
-    // 3. Cálculo de deltas contínuos com proteção anti-salto na troca de estado e deadzone
+    // 3. Cálculo de deltas contínuos com proteção anti-salto, deadzone e clamp de pico
     let deltaX = 0;
     let deltaY = 0;
     let deltaZoom = 0;
@@ -191,15 +256,21 @@ export function createGestureRecognizer() {
       if (prevAnchor) {
         const rawDx = smoothAnchor.x - prevAnchor.x;
         const rawDy = smoothAnchor.y - prevAnchor.y;
-        deltaX = Math.abs(rawDx) < ANCHOR_DEADZONE ? 0 : rawDx;
-        deltaY = Math.abs(rawDy) < ANCHOR_DEADZONE ? 0 : rawDy;
+        deltaX = Math.abs(rawDx) < ANCHOR_DEADZONE
+          ? 0
+          : clamp(rawDx, -MAX_ANCHOR_DELTA, MAX_ANCHOR_DELTA);
+        deltaY = Math.abs(rawDy) < ANCHOR_DEADZONE
+          ? 0
+          : clamp(rawDy, -MAX_ANCHOR_DELTA, MAX_ANCHOR_DELTA);
       }
       prevAnchor = { x: smoothAnchor.x, y: smoothAnchor.y };
       prevPinch = smoothPinch;
     } else if (confirmedState === 'ZOOM') {
       if (prevPinch !== null && smoothPinch !== null) {
         const rawDz = smoothPinch - prevPinch;
-        deltaZoom = Math.abs(rawDz) < ZOOM_DEADZONE ? 0 : rawDz;
+        deltaZoom = Math.abs(rawDz) < ZOOM_DEADZONE
+          ? 0
+          : clamp(rawDz, -MAX_ZOOM_DELTA, MAX_ZOOM_DELTA);
       }
       prevAnchor = { x: smoothAnchor.x, y: smoothAnchor.y };
       prevPinch = smoothPinch;
