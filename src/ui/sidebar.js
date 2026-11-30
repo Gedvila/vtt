@@ -1,0 +1,557 @@
+import {
+  RPG_COLORS,
+  appState,
+  clearBlocksInState,
+  getBlockById,
+  removeBlockFromState,
+  replaceBlocksInState,
+  rotateInsertConfig,
+  setActiveTool,
+  setTransformMode,
+  stateEvents,
+  updateBlockInState,
+  updateInsertConfig
+} from '../state.js';
+import {
+  PRIMITIVE_CATALOG,
+  PRIMITIVE_LIST,
+  computeGroundedY
+} from '../scene/blocks.js';
+import {
+  downloadMapJson,
+  readMapJsonFile
+} from '../storage/mapSerializer.js';
+
+const SCALE_MIN = 0.2;
+const SCALE_MAX = 8.0;
+
+function clampScale(value) {
+  return Math.min(Math.max(value, SCALE_MIN), SCALE_MAX);
+}
+
+function roundTo(value, decimals = 2) {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
+
+/**
+ * Monta e sincroniza o painel lateral esquerdo (~270px) com as 4 seções da Seção 7:
+ * 1. Ferramentas (Inserir, Editar/Escalar, Excluir)
+ * 2. Criação (modo Inserir)
+ * 3. Propriedades do Bloco Selecionado (modo Editar — sincronizado bidirecionalmente)
+ * 4. Mapa e Arquivos (Exportar JSON, Importar JSON, Limpar Mapa)
+ */
+export function createSidebar(sidebarEl) {
+  if (!sidebarEl) {
+    throw new Error('Elemento #sidebar não encontrado no DOM.');
+  }
+
+  sidebarEl.innerHTML = `
+    <header class="sidebar-header">
+      <h1>Tabletop 3D</h1>
+      <span class="badge-stage">Editor</span>
+    </header>
+
+    <!-- Seção 1: Ferramentas -->
+    <section class="sidebar-section">
+      <h2>1. Ferramentas</h2>
+      <div class="tool-grid" id="tool-buttons">
+        <button type="button" class="tool-btn" data-tool="insert" title="Inserir blocos no grid (Tecla 1)">
+          <span>Inserir</span>
+          <kbd>1</kbd>
+        </button>
+        <button type="button" class="tool-btn" data-tool="edit" title="Selecionar, redimensionar e mover blocos (Tecla 2)">
+          <span>Editar</span>
+          <kbd>2</kbd>
+        </button>
+        <button type="button" class="tool-btn tool-btn-danger" data-tool="delete" title="Excluir blocos com um clique (Tecla 3)">
+          <span>Excluir</span>
+          <kbd>3</kbd>
+        </button>
+      </div>
+    </section>
+
+    <!-- Seção 2: Criação (modo Inserir) -->
+    <section class="sidebar-section" id="section-insert">
+      <h2>2. Criação (Inserir)</h2>
+      <div id="primitive-selector" class="primitive-grid"></div>
+
+      <div class="control-group">
+        <label class="control-label">Cores Rápidas RPG</label>
+        <div id="insert-color-swatches" class="color-swatches"></div>
+        <div class="color-picker-row">
+          <input type="color" id="insert-color-input" value="#7a7f87" aria-label="Cor do bloco a inserir" />
+          <span id="insert-color-hex" class="mono-value">#7a7f87</span>
+        </div>
+      </div>
+
+      <div class="control-group">
+        <div class="rotation-row">
+          <button type="button" id="btn-rotate-insert" class="btn-secondary">
+            Rotacionar +90° (R)
+          </button>
+          <span id="insert-rotation-value" class="mono-value">0°</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Seção 3: Propriedades do Bloco Selecionado (modo Editar) -->
+    <section class="sidebar-section" id="section-edit" hidden>
+      <h2>3. Bloco Selecionado</h2>
+
+      <p id="edit-empty-hint" class="empty-hint">
+        Clique em um bloco na cena 3D para selecioná-lo e acoplar o gizmo de edição.
+      </p>
+
+      <div id="edit-controls" class="edit-controls" hidden>
+        <div class="selected-meta">
+          <strong id="edit-block-type">—</strong>
+          <span id="edit-block-pos" class="mono-value">X:0 Y:0 Z:0</span>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">Modo do Gizmo</label>
+          <div class="segmented-control">
+            <button type="button" class="seg-btn" data-transform-mode="scale">Escalar (Scale)</button>
+            <button type="button" class="seg-btn" data-transform-mode="translate">Mover (XZ)</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">Escala (0.2 a 8.0)</label>
+
+          <div class="axis-row">
+            <span class="axis-tag axis-x">X</span>
+            <input type="range" id="scale-x-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Escala Largura X" />
+            <input type="number" id="scale-x-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor Escala X" />
+          </div>
+
+          <div class="axis-row">
+            <span class="axis-tag axis-y">Y</span>
+            <input type="range" id="scale-y-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Escala Altura Y" />
+            <input type="number" id="scale-y-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor Escala Y" />
+          </div>
+
+          <div class="axis-row">
+            <span class="axis-tag axis-z">Z</span>
+            <input type="range" id="scale-z-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Escala Profundidade Z" />
+            <input type="number" id="scale-z-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor Escala Z" />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="label-between">
+            <label class="control-label" for="edit-rotation-slider">Rotação Y</label>
+            <span id="edit-rotation-value" class="mono-value">0°</span>
+          </div>
+          <div class="rotation-controls">
+            <button type="button" id="btn-edit-rot-minus" class="btn-secondary btn-compact">-90°</button>
+            <input type="range" id="edit-rotation-slider" min="0" max="360" step="1" value="0" aria-label="Rotação no eixo Y" />
+            <button type="button" id="btn-edit-rot-plus" class="btn-secondary btn-compact">+90°</button>
+          </div>
+        </div>
+
+        <div class="control-group">
+          <label class="control-label">Cor do Bloco</label>
+          <div id="edit-color-swatches" class="color-swatches"></div>
+          <div class="color-picker-row">
+            <input type="color" id="edit-color-input" value="#7a7f87" aria-label="Cor do bloco selecionado" />
+            <span id="edit-color-hex" class="mono-value">#7a7f87</span>
+          </div>
+        </div>
+
+        <button type="button" id="btn-delete-selected" class="btn-danger">
+          Excluir Bloco (Del)
+        </button>
+      </div>
+    </section>
+
+    <!-- Dica contextual do modo Excluir -->
+    <section class="sidebar-section" id="section-delete" hidden>
+      <h2>Modo Excluir</h2>
+      <p class="empty-hint">
+        Clique esquerdo sobre qualquer bloco na cena 3D para removê-lo imediatamente.
+      </p>
+    </section>
+
+    <!-- Seção 4: Mapa e Arquivos -->
+    <section class="sidebar-section">
+      <h2>4. Mapa e Arquivos</h2>
+      <div class="file-actions">
+        <button type="button" id="btn-export-json" class="btn-secondary">Exportar JSON</button>
+        <button type="button" id="btn-import-json" class="btn-secondary">Importar JSON</button>
+      </div>
+      <input type="file" id="input-import-json" accept=".json,application/json" hidden />
+      <button type="button" id="btn-clear-map" class="btn-danger-outline">Limpar Mapa</button>
+      <div id="sidebar-feedback" class="feedback-banner" role="status" aria-live="polite" hidden></div>
+    </section>
+
+    <footer class="sidebar-footer">
+      <div class="status-line">
+        <span>Blocos na cena:</span>
+        <strong id="block-count" class="mono-value">0</strong>
+      </div>
+      <div class="status-line">
+        <span>Célula sob cursor:</span>
+        <strong id="hovered-cell" class="mono-value">—</strong>
+      </div>
+    </footer>
+  `;
+
+  // --- Referências DOM ---
+  const toolButtons = [...sidebarEl.querySelectorAll('[data-tool]')];
+  const sectionInsertEl = sidebarEl.querySelector('#section-insert');
+  const sectionEditEl = sidebarEl.querySelector('#section-edit');
+  const sectionDeleteEl = sidebarEl.querySelector('#section-delete');
+
+  // Inserção
+  const primitiveSelectorEl = sidebarEl.querySelector('#primitive-selector');
+  const insertSwatchesEl = sidebarEl.querySelector('#insert-color-swatches');
+  const insertColorInputEl = sidebarEl.querySelector('#insert-color-input');
+  const insertColorHexEl = sidebarEl.querySelector('#insert-color-hex');
+  const rotateInsertBtn = sidebarEl.querySelector('#btn-rotate-insert');
+  const insertRotationValEl = sidebarEl.querySelector('#insert-rotation-value');
+
+  // Edição
+  const editEmptyHintEl = sidebarEl.querySelector('#edit-empty-hint');
+  const editControlsEl = sidebarEl.querySelector('#edit-controls');
+  const editBlockTypeEl = sidebarEl.querySelector('#edit-block-type');
+  const editBlockPosEl = sidebarEl.querySelector('#edit-block-pos');
+  const transformModeButtons = [...sidebarEl.querySelectorAll('[data-transform-mode]')];
+
+  const scaleInputs = {
+    x: {
+      slider: sidebarEl.querySelector('#scale-x-slider'),
+      num: sidebarEl.querySelector('#scale-x-num')
+    },
+    y: {
+      slider: sidebarEl.querySelector('#scale-y-slider'),
+      num: sidebarEl.querySelector('#scale-y-num')
+    },
+    z: {
+      slider: sidebarEl.querySelector('#scale-z-slider'),
+      num: sidebarEl.querySelector('#scale-z-num')
+    }
+  };
+
+  const editRotSliderEl = sidebarEl.querySelector('#edit-rotation-slider');
+  const editRotValEl = sidebarEl.querySelector('#edit-rotation-value');
+  const editRotMinusBtn = sidebarEl.querySelector('#btn-edit-rot-minus');
+  const editRotPlusBtn = sidebarEl.querySelector('#btn-edit-rot-plus');
+  const editSwatchesEl = sidebarEl.querySelector('#edit-color-swatches');
+  const editColorInputEl = sidebarEl.querySelector('#edit-color-input');
+  const editColorHexEl = sidebarEl.querySelector('#edit-color-hex');
+  const deleteSelectedBtn = sidebarEl.querySelector('#btn-delete-selected');
+
+  // Arquivos e rodapé
+  const exportBtn = sidebarEl.querySelector('#btn-export-json');
+  const importBtn = sidebarEl.querySelector('#btn-import-json');
+  const importFileInput = sidebarEl.querySelector('#input-import-json');
+  const clearMapBtn = sidebarEl.querySelector('#btn-clear-map');
+  const feedbackEl = sidebarEl.querySelector('#sidebar-feedback');
+  const blockCountEl = sidebarEl.querySelector('#block-count');
+  const hoveredCellEl = sidebarEl.querySelector('#hovered-cell');
+
+  let feedbackTimerId = null;
+
+  function showFeedback(message, variant = 'info') {
+    if (!feedbackEl) return;
+    if (feedbackTimerId !== null) {
+      clearTimeout(feedbackTimerId);
+    }
+    feedbackEl.textContent = message;
+    feedbackEl.className = `feedback-banner feedback-${variant}`;
+    feedbackEl.hidden = false;
+
+    feedbackTimerId = setTimeout(() => {
+      feedbackEl.hidden = true;
+      feedbackTimerId = null;
+    }, 4500);
+  }
+
+  function renderColorSwatches(container, onPick) {
+    container.innerHTML = '';
+    for (const swatch of RPG_COLORS) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'color-swatch';
+      btn.dataset.color = swatch.hex.toLowerCase();
+      btn.title = `${swatch.name} (${swatch.hex})`;
+      btn.style.backgroundColor = swatch.hex;
+      btn.addEventListener('click', () => onPick(swatch.hex.toLowerCase()));
+      container.appendChild(btn);
+    }
+  }
+
+  // --- Constrói botões dinâmicos ---
+  for (const primitive of PRIMITIVE_LIST) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'primitive-btn';
+    btn.dataset.type = primitive.id;
+    btn.innerHTML = `
+      <span>${primitive.label}</span>
+      <span class="primitive-dims">${primitive.baseSize.x}×${primitive.baseSize.y}×${primitive.baseSize.z}</span>
+    `;
+    btn.addEventListener('click', () => updateInsertConfig({ type: primitive.id }));
+    primitiveSelectorEl.appendChild(btn);
+  }
+
+  renderColorSwatches(insertSwatchesEl, (hex) => {
+    updateInsertConfig({ color: hex });
+  });
+
+  renderColorSwatches(editSwatchesEl, (hex) => {
+    if (!appState.selectedBlockId) return;
+    updateBlockInState(appState.selectedBlockId, { color: hex }, 'sidebar');
+  });
+
+  // --- Listeners da UI -> AppState ---
+  for (const btn of toolButtons) {
+    btn.addEventListener('click', () => setActiveTool(btn.dataset.tool));
+  }
+
+  insertColorInputEl.addEventListener('input', (event) => {
+    updateInsertConfig({ color: event.target.value.toLowerCase() });
+  });
+
+  rotateInsertBtn.addEventListener('click', () => rotateInsertConfig(90));
+
+  for (const btn of transformModeButtons) {
+    btn.addEventListener('click', () => setTransformMode(btn.dataset.transformMode));
+  }
+
+  function applyScaleAxisFromUI(axis, rawValue) {
+    const block = getBlockById(appState.selectedBlockId);
+    if (!block) return;
+
+    const parsed = Number.parseFloat(rawValue);
+    if (!Number.isFinite(parsed)) return;
+
+    const clamped = roundTo(clampScale(parsed), 2);
+    const nextScale = { ...block.scale, [axis]: clamped };
+    const nextPosition = {
+      ...block.position,
+      y: roundTo(computeGroundedY(block.type, nextScale.y), 4)
+    };
+
+    // Sincroniza o par slider/number imediatamente
+    scaleInputs[axis].slider.value = String(clamped);
+    scaleInputs[axis].num.value = String(clamped);
+
+    updateBlockInState(
+      block.id,
+      { scale: nextScale, position: nextPosition },
+      'sidebar'
+    );
+  }
+
+  for (const axis of ['x', 'y', 'z']) {
+    const { slider, num } = scaleInputs[axis];
+    slider.addEventListener('input', (event) => {
+      applyScaleAxisFromUI(axis, event.target.value);
+    });
+    num.addEventListener('change', (event) => {
+      applyScaleAxisFromUI(axis, event.target.value);
+    });
+  }
+
+  function applyRotationFromUI(nextDegrees) {
+    const block = getBlockById(appState.selectedBlockId);
+    if (!block) return;
+    const normalized = ((Math.round(nextDegrees) % 360) + 360) % 360;
+    updateBlockInState(block.id, { rotationY: normalized }, 'sidebar');
+  }
+
+  editRotSliderEl.addEventListener('input', (event) => {
+    const val = Number.parseFloat(event.target.value);
+    if (Number.isFinite(val)) {
+      applyRotationFromUI(val);
+    }
+  });
+
+  editRotMinusBtn.addEventListener('click', () => {
+    const block = getBlockById(appState.selectedBlockId);
+    if (block) applyRotationFromUI(block.rotationY - 90);
+  });
+
+  editRotPlusBtn.addEventListener('click', () => {
+    const block = getBlockById(appState.selectedBlockId);
+    if (block) applyRotationFromUI(block.rotationY + 90);
+  });
+
+  editColorInputEl.addEventListener('input', (event) => {
+    if (!appState.selectedBlockId) return;
+    updateBlockInState(
+      appState.selectedBlockId,
+      { color: event.target.value.toLowerCase() },
+      'sidebar'
+    );
+  });
+
+  deleteSelectedBtn.addEventListener('click', () => {
+    if (appState.selectedBlockId) {
+      removeBlockFromState(appState.selectedBlockId);
+    }
+  });
+
+  // Seção 4 — Exportar / Importar / Limpar
+  exportBtn.addEventListener('click', () => {
+    const payload = downloadMapJson(appState, 'mapa-rpg-tabletop.json');
+    showFeedback(`JSON exportado (${payload.blocks.length} blocos).`, 'success');
+  });
+
+  importBtn.addEventListener('click', () => {
+    importFileInput.value = '';
+    importFileInput.click();
+  });
+
+  importFileInput.addEventListener('change', async (event) => {
+    const file = event.target.files?.[0];
+    if (!file) return;
+
+    const result = await readMapJsonFile(file);
+    if (!result.valid) {
+      showFeedback(result.error, 'error');
+      return;
+    }
+
+    replaceBlocksInState(result.data.blocks);
+    showFeedback(
+      `Mapa importado com sucesso (${result.data.blocks.length} blocos).`,
+      'success'
+    );
+  });
+
+  clearMapBtn.addEventListener('click', () => {
+    if (appState.blocks.length === 0) {
+      showFeedback('O mapa já está vazio.', 'info');
+      return;
+    }
+    const confirmed = window.confirm(
+      `Remover todos os ${appState.blocks.length} blocos do mapa?`
+    );
+    if (!confirmed) return;
+
+    clearBlocksInState();
+    showFeedback('Mapa limpo.', 'info');
+  });
+
+  // --- Funções de sincronização AppState -> UI ---
+  function syncToolUI() {
+    const tool = appState.activeTool;
+    for (const btn of toolButtons) {
+      btn.classList.toggle('active', btn.dataset.tool === tool);
+    }
+    sectionInsertEl.hidden = tool !== 'insert';
+    sectionEditEl.hidden = tool !== 'edit';
+    sectionDeleteEl.hidden = tool !== 'delete';
+  }
+
+  function syncInsertUI() {
+    const { type, color, rotationY } = appState.insertConfig;
+    const normalizedColor = color.toLowerCase();
+
+    for (const btn of primitiveSelectorEl.querySelectorAll('.primitive-btn')) {
+      btn.classList.toggle('active', btn.dataset.type === type);
+    }
+    for (const btn of insertSwatchesEl.querySelectorAll('.color-swatch')) {
+      btn.classList.toggle('active', btn.dataset.color === normalizedColor);
+    }
+    if (insertColorInputEl.value.toLowerCase() !== normalizedColor) {
+      insertColorInputEl.value = normalizedColor;
+    }
+    insertColorHexEl.textContent = normalizedColor;
+    insertRotationValEl.textContent = `${Math.round(rotationY)}°`;
+  }
+
+  function syncTransformModeUI() {
+    for (const btn of transformModeButtons) {
+      btn.classList.toggle('active', btn.dataset.transformMode === appState.transformMode);
+    }
+  }
+
+  function syncSelectedBlockUI() {
+    const block = getBlockById(appState.selectedBlockId);
+    if (!block) {
+      editEmptyHintEl.hidden = false;
+      editControlsEl.hidden = true;
+      return;
+    }
+
+    editEmptyHintEl.hidden = true;
+    editControlsEl.hidden = false;
+
+    const meta = PRIMITIVE_CATALOG[block.type];
+    editBlockTypeEl.textContent = meta ? meta.label : block.type;
+    editBlockPosEl.textContent = `X:${block.position.x.toFixed(1)} Y:${block.position.y.toFixed(2)} Z:${block.position.z.toFixed(1)}`;
+
+    for (const axis of ['x', 'y', 'z']) {
+      const val = roundTo(block.scale[axis], 2);
+      scaleInputs[axis].slider.value = String(val);
+      if (document.activeElement !== scaleInputs[axis].num) {
+        scaleInputs[axis].num.value = String(val);
+      }
+    }
+
+    const rotDeg = Math.round(((block.rotationY % 360) + 360) % 360);
+    editRotSliderEl.value = String(rotDeg);
+    editRotValEl.textContent = `${rotDeg}°`;
+
+    const normalizedColor = block.color.toLowerCase();
+    for (const btn of editSwatchesEl.querySelectorAll('.color-swatch')) {
+      btn.classList.toggle('active', btn.dataset.color === normalizedColor);
+    }
+    if (editColorInputEl.value.toLowerCase() !== normalizedColor) {
+      editColorInputEl.value = normalizedColor;
+    }
+    editColorHexEl.textContent = normalizedColor;
+  }
+
+  function syncBlockCountUI() {
+    blockCountEl.textContent = String(appState.blocks.length);
+  }
+
+  // --- Assinaturas do EventEmitter ---
+  const unsubscribers = [
+    stateEvents.on('tool:change', () => {
+      syncToolUI();
+      syncSelectedBlockUI();
+    }),
+    stateEvents.on('insertConfig:change', syncInsertUI),
+    stateEvents.on('transformMode:change', syncTransformModeUI),
+    stateEvents.on('selection:change', syncSelectedBlockUI),
+    stateEvents.on('block:update', ({ block }) => {
+      if (block.id === appState.selectedBlockId) {
+        syncSelectedBlockUI();
+      }
+    }),
+    stateEvents.on('blocks:change', syncBlockCountUI)
+  ];
+
+  // Sincronização inicial
+  syncToolUI();
+  syncInsertUI();
+  syncTransformModeUI();
+  syncSelectedBlockUI();
+  syncBlockCountUI();
+
+  function setHoveredCell(label) {
+    hoveredCellEl.textContent = label || '—';
+  }
+
+  function dispose() {
+    if (feedbackTimerId !== null) {
+      clearTimeout(feedbackTimerId);
+    }
+    for (const unsub of unsubscribers) {
+      unsub();
+    }
+  }
+
+  return {
+    setHoveredCell,
+    showFeedback,
+    dispose
+  };
+}

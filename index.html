@@ -10,52 +10,10 @@
       <!-- Viewport 3D em tela cheia -->
       <div id="canvas-container" aria-label="Viewport 3D do editor tabletop"></div>
 
-      <!-- Painel lateral esquerdo (~270px, tema dark translúcido) -->
-      <aside id="sidebar" aria-label="Painel do Editor">
-        <header class="sidebar-header">
-          <h1>Tabletop 3D</h1>
-          <span class="badge-stage">Marco 1</span>
-        </header>
+      <!-- Painel lateral esquerdo (~270px, populado por src/ui/sidebar.js) -->
+      <aside id="sidebar" aria-label="Painel do Editor"></aside>
 
-        <section class="sidebar-section" id="section-insert">
-          <h2>Inserir Primitiva</h2>
-          <div id="primitive-selector" class="primitive-grid"></div>
-
-          <div class="control-group">
-            <label class="control-label">Cores Rápidas RPG</label>
-            <div id="color-swatches" class="color-swatches"></div>
-            <div class="color-picker-row">
-              <input type="color" id="insert-color-input" value="#7a7f87" aria-label="Cor personalizada" />
-              <span id="insert-color-hex" class="mono-value">#7a7f87</span>
-            </div>
-          </div>
-
-          <div class="control-group">
-            <div class="rotation-row">
-              <button type="button" id="btn-rotate-insert" class="btn-secondary">
-                Rotacionar +90° (R)
-              </button>
-              <span id="insert-rotation-value" class="mono-value">0°</span>
-            </div>
-          </div>
-        </section>
-
-        <footer class="sidebar-footer">
-          <div class="status-line">
-            <span>Blocos na cena:</span>
-            <strong id="block-count" class="mono-value">0</strong>
-          </div>
-          <div class="status-line">
-            <span>Célula sob cursor:</span>
-            <strong id="hovered-cell" class="mono-value">—</strong>
-          </div>
-          <p class="hint-text">
-            Clique esquerdo no grid para inserir. Arraste com botão esquerdo para orbitar, direito para pan e scroll para zoom.
-          </p>
-        </footer>
-      </aside>
-
-      <!-- Containers reservados para os próximos marcos (HUD de gestos e PiP OpenCV/TF.js) -->
+      <!-- Containers reservados para os Marcos 3 e 4 (HUD de gestos e PiP OpenCV/TF.js) -->
       <div id="hud-container" hidden></div>
       <div id="pip-container" hidden></div>
     </div>
