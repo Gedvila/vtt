@@ -54,7 +54,9 @@ export const initialState = {
     webcamAvailable: false,
     inferenceInterval: 2,            // rodar TF.js a cada N frames (1 a 4)
     emaAlpha: 0.28,                  // suavização espacial (0.05 a 0.8)
-    debounceFrames: 6,               // frames consecutivos para confirmar troca de estado
+    debounceFrames: 5,               // frames consecutivos para confirmar troca de estado (4 a 5+)
+    confidenceThreshold: 0.85,       // probabilidade mínima da MLP (abaixo disso -> IDLE/NEUTRO)
+    motionLerp: 0.35,                // fator de amortecimento (lerp) nos deltas da câmera
     orbitSensitivity: 3.68,          // +15% sobre 3.2
     panSensitivity: 13.8,            // +15% sobre 12.0
     zoomSensitivity: 14.4,           // -20% sobre 18.0
@@ -64,6 +66,8 @@ export const initialState = {
   runtime: {
     opencvReady: false,
     tfReady: false,
+    classifierMode: 'geometric',     // 'geometric' | 'mlp'
+    gestureConfidence: 0,            // 0.0 a 1.0
     currentGesture: 'IDLE',          // 'IDLE' | 'ORBIT' | 'PAN' | 'ZOOM'
     pendingGesture: 'IDLE',
     debounceProgress: 0,             // 0.0 a 1.0

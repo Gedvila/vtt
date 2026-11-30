@@ -13,6 +13,7 @@ import { createMapEditor } from './scene/editor.js';
 import { applyGestureToCamera } from './scene/cameraController.js';
 import { createSidebar } from './ui/sidebar.js';
 import { createHud } from './ui/hud.js';
+import { createCalibrationPanel } from './ui/calibrationPanel.js';
 import { createDebugPanel } from './ui/debugPanel.js';
 import {
   loadFromLocalStorage,
@@ -31,6 +32,10 @@ import {
   getTensorCount,
   initHandDetector
 } from './vision/model.js';
+import {
+  createGestureClassifier,
+  normalizeLandmarks
+} from './vision/gestureClassifier.js';
 import { createGestureRecognizer } from './vision/gestures.js';
 
 const VISION_WIDTH = 320;
@@ -66,22 +71,23 @@ function drawMonitorPlaceholder(canvas, title, subtitle) {
 }
 
 /**
- * Bootstrap completo (Marcos 1 a 4):
+ * Bootstrap completo (Marcos 1 a 4 + Classificador Neural MLP):
  * - Solicita acesso à webcam imediatamente ao abrir a página
  * - Cena 3D, grid 16x16 dinâmico, editor completo no mouse/teclado e persistência local
  * - Pré-processamento silencioso da câmera em 320x240 alimentando o detector de 1 mão
- * - Classificador geométrico (Punho: Orbitar, Palma: Mover, Pinça: Zoom) com EMA e debounce
- * - Controle esférico de câmera sincronizado com OrbitControls e bloqueado durante TransformControls
+ * - Normalização geométrica 42D + MLP (com fallback geométrico) + debounce + lerp
+ * - Painel recolhível de coleta/treinamento no navegador + controle esférico de câmera
  */
 function bootstrap() {
   const canvasContainer = document.getElementById('canvas-container');
   const sidebarEl = document.getElementById('sidebar');
   const hudEl = document.getElementById('hud-container');
+  const calibrationPanelEl = document.getElementById('calibration-panel');
   const displayCanvas = document.getElementById('pdi-display-canvas');
   const pipOverlayCanvas = document.getElementById('pip-overlay-canvas');
   const videoEl = document.getElementById('vision-video');
 
-  if (!canvasContainer || !sidebarEl || !hudEl || !displayCanvas || !videoEl) {
+  if (!canvasContainer || !sidebarEl || !hudEl || !calibrationPanelEl || !displayCanvas || !videoEl) {
     throw new Error('Elementos obrigatórios do DOM não encontrados.');
   }
 
@@ -155,8 +161,9 @@ function bootstrap() {
 
   sceneCtx.attachPdiMonitor(displayCanvas, appState.visionConfig.show3DPdiMonitor);
 
-  // 8. Reconhecedor de gestos, HUD superior central e painel recolhível de ajustes
-  const gestureRecognizer = createGestureRecognizer();
+  // 8. Classificador neural MLP, reconhecedor temporal, painel de calibração, HUD e ajustes
+  const gestureClassifier = createGestureClassifier();
+  const gestureRecognizer = createGestureRecognizer({ classifier: gestureClassifier });
   let pendingGestureFrame = null;
 
   function resetGesturePipeline() {
@@ -166,9 +173,27 @@ function bootstrap() {
     updateRuntimeState({
       currentGesture: 'IDLE',
       pendingGesture: 'IDLE',
-      debounceProgress: 0
+      debounceProgress: 0,
+      gestureConfidence: 0
     });
   }
+
+  const calibrationPanel = createCalibrationPanel({
+    panelEl: calibrationPanelEl,
+    classifier: gestureClassifier,
+    onClassifierChange: () => {
+      resetGesturePipeline();
+      updateRuntimeState({
+        classifierMode: gestureClassifier.isReady() ? 'mlp' : 'geometric',
+        tensorCount: getTensorCount()
+      });
+    },
+    onCollectingChange: () => {
+      // Zera referência de movimento ao entrar/sair da coleta para evitar saltos na câmera
+      gestureRecognizer.reset();
+      pendingGestureFrame = null;
+    }
+  });
 
   const hud = createHud({
     hudEl,
@@ -177,6 +202,9 @@ function bootstrap() {
       if (!enabled) {
         resetGesturePipeline();
       }
+    },
+    onToggleCalibration: () => {
+      calibrationPanel.toggleOpen();
     }
   });
 
@@ -184,7 +212,7 @@ function bootstrap() {
 
   // Reseta gestos caso sejam desativados pelo painel avançado ou durante arraste de peça
   stateEvents.on('visionConfig:change', (nextVision) => {
-    if (!nextVision.gesturesEnabled) {
+    if (!nextVision.gesturesEnabled && !calibrationPanel.isCollecting()) {
       resetGesturePipeline();
     }
   });
@@ -261,7 +289,7 @@ function bootstrap() {
     initWebcam(videoEl, VISION_WIDTH, VISION_HEIGHT).then(applyWebcamResult);
   });
 
-  // 10. Inicialização assíncrona do pré-processamento de imagem e da detecção de mão
+  // 10. Inicialização assíncrona do pré-processamento, detector de mão e modelo MLP pré-salvo
   initOpenCV()
     .then(() => {
       updateRuntimeState({ opencvReady: true });
@@ -274,9 +302,12 @@ function bootstrap() {
     });
 
   initHandDetector()
-    .then(() => {
+    .then(async () => {
+      const saved = await gestureClassifier.tryLoadSavedModel();
+      calibrationPanel.syncModeUI();
       updateRuntimeState({
         tfReady: true,
+        classifierMode: saved.loaded ? 'mlp' : 'geometric',
         tensorCount: getTensorCount()
       });
     })
@@ -291,16 +322,22 @@ function bootstrap() {
    * sem travar o loop de renderização 3D, respeitando o throttling configurável.
    */
   function scheduleHandInference(sourceCanvas) {
+    const isCollecting = calibrationPanel.isCollecting();
+    const isTraining = gestureClassifier.isTraining();
+
     if (
       handInferenceInFlight ||
+      isTraining ||
       !appState.runtime.tfReady ||
-      !appState.visionConfig.gesturesEnabled ||
-      appState.runtime.isTransformDragging
+      appState.runtime.isTransformDragging ||
+      (!appState.visionConfig.gesturesEnabled && !isCollecting)
     ) {
       return;
     }
 
-    const interval = Math.max(1, Math.round(appState.visionConfig.inferenceInterval || 2));
+    const interval = isCollecting
+      ? 1
+      : Math.max(1, Math.round(appState.visionConfig.inferenceInterval || 2));
     if (processedFrameCount % interval !== 0) {
       return;
     }
@@ -308,7 +345,22 @@ function bootstrap() {
     handInferenceInFlight = true;
     detectHand(sourceCanvas)
       .then((keypoints) => {
-        if (!appState.visionConfig.gesturesEnabled || appState.runtime.isTransformDragging) {
+        if (gestureClassifier.isTraining() || appState.runtime.isTransformDragging) {
+          return;
+        }
+
+        // Durante coleta de calibração: captura vetor normalizado 42D e pausa câmera 3D
+        if (calibrationPanel.isCollecting()) {
+          const normalized = normalizeLandmarks(keypoints);
+          if (normalized) {
+            calibrationPanel.pushNormalizedSample(normalized);
+          }
+          hud.drawHandOverlay(keypoints, 'IDLE');
+          updateRuntimeState({ tensorCount: getTensorCount() });
+          return;
+        }
+
+        if (!appState.visionConfig.gesturesEnabled) {
           hud.clearHandOverlay();
           return;
         }
@@ -322,6 +374,8 @@ function bootstrap() {
           currentGesture: gestureFrame.state,
           pendingGesture: gestureFrame.pendingState,
           debounceProgress: gestureFrame.debounceProgress,
+          gestureConfidence: gestureFrame.confidence,
+          classifierMode: gestureFrame.classifierMode,
           tensorCount: getTensorCount()
         });
       })
@@ -347,7 +401,6 @@ function bootstrap() {
             pdiConfigDirty = false;
             processedFrameCount += 1;
 
-            // Processa nos bastidores para pdiOutputCanvas e atualiza displayCanvas
             const { ok } = processFrame(
               captureCanvas,
               pdiOutputCanvas,
@@ -356,7 +409,6 @@ function bootstrap() {
             );
             if (ok) {
               sceneCtx.updatePdiMonitorTexture();
-              // Fluxo real encadeado: Captura -> Pré-processamento -> Detecção de Mão
               scheduleHandInference(pdiOutputCanvas);
             }
           }
@@ -373,7 +425,6 @@ function bootstrap() {
           }
         }
       } else if (hasNewVideoFrame) {
-        // Enquanto o módulo de imagem inicializa, já exibe a câmera limpa
         const drew = drawMirroredFrame(videoEl, displayCanvas);
         if (drew) {
           lastVideoTime = videoEl.currentTime;
@@ -386,7 +437,9 @@ function bootstrap() {
     if (pendingGestureFrame) {
       const frameToApply = pendingGestureFrame;
       pendingGestureFrame = null;
-      applyGestureToCamera(frameToApply, camera, orbitControls, appState.visionConfig);
+      if (!calibrationPanel.isCollecting() && !gestureClassifier.isTraining()) {
+        applyGestureToCamera(frameToApply, camera, orbitControls, appState.visionConfig);
+      }
     }
 
     orbitControls.update();

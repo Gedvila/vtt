@@ -133,6 +133,16 @@ export function createDebugPanel({ sceneCtx, grid }) {
     .name('Quadros p/ Confirmar')
     .onChange((val) => updateVisionConfig({ debounceFrames: Number(val) }));
 
+  visionControllers.confidenceThreshold = gesturesFolder
+    .add(visionProxy, 'confidenceThreshold', 0.5, 0.98, 0.01)
+    .name('Confiança Mínima')
+    .onChange((val) => updateVisionConfig({ confidenceThreshold: val }));
+
+  visionControllers.motionLerp = gesturesFolder
+    .add(visionProxy, 'motionLerp', 0.08, 1.0, 0.02)
+    .name('Amortecimento')
+    .onChange((val) => updateVisionConfig({ motionLerp: val }));
+
   visionControllers.orbitSensitivity = gesturesFolder
     .add(visionProxy, 'orbitSensitivity', 0.5, 10.0, 0.05)
     .name('Sensibilidade Giro')
@@ -159,6 +169,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
     keyLightIntensity: sceneCtx?.lights?.keyLight?.intensity ?? 1.3,
     visionStatus: appState.runtime.opencvReady ? 'Ativo' : 'Iniciando...',
     handStatus: appState.runtime.tfReady ? 'Ativa' : 'Carregando...',
+    classifierMode: appState.runtime.classifierMode === 'mlp' ? 'Calibrado' : 'Padrão',
     tensorCount: appState.runtime.tensorCount
   };
 
@@ -199,6 +210,11 @@ export function createDebugPanel({ sceneCtx, grid }) {
     .name('Leitura de Mão')
     .disable();
 
+  const classifierModeCtrl = sceneFolder
+    .add(sceneProxy, 'classifierMode')
+    .name('Reconhecimento')
+    .disable();
+
   const tensorCountCtrl = sceneFolder
     .add(sceneProxy, 'tensorCount')
     .name('Memória (Tensores)')
@@ -229,9 +245,11 @@ export function createDebugPanel({ sceneCtx, grid }) {
   const unsubRuntime = stateEvents.on('runtime:change', (rt) => {
     sceneProxy.visionStatus = rt.opencvReady ? 'Ativo' : 'Iniciando...';
     sceneProxy.handStatus = rt.tfReady ? 'Ativa' : 'Carregando...';
+    sceneProxy.classifierMode = rt.classifierMode === 'mlp' ? 'Calibrado' : 'Padrão';
     sceneProxy.tensorCount = rt.tensorCount;
     visionStatusCtrl.updateDisplay();
     handStatusCtrl.updateDisplay();
+    classifierModeCtrl.updateDisplay();
     tensorCountCtrl.updateDisplay();
   });
 
