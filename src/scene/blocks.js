@@ -130,10 +130,20 @@ export function getBaseHeight(type) {
 
 /**
  * Calcula a coordenada Y do centro da mesh para que sua base repouse
- * exatamente sobre o plano do tabuleiro (y = 0).
+ * exatamente sobre o plano do tabuleiro (y = 0) ou em uma elevação `baseY`.
  */
-export function computeGroundedY(type, scaleY = 1) {
-  return (getBaseHeight(type) * scaleY) / 2;
+export function computeGroundedY(type, scaleY = 1, baseY = 0) {
+  const safeBaseY = Math.max(0, Number(baseY) || 0);
+  return safeBaseY + (getBaseHeight(type) * scaleY) / 2;
+}
+
+/**
+ * Retorna a elevação atual da base de um bloco (0 = apoiado no chão, > 0 = empilhado ou no ar).
+ */
+export function getBlockBaseY(block) {
+  if (!block || !block.position) return 0;
+  const halfHeight = (getBaseHeight(block.type) * (block.scale?.y ?? 1)) / 2;
+  return Math.max(0, roundPrecision(block.position.y - halfHeight, 4));
 }
 
 const HALF_CELL_STEP = 0.5;
@@ -243,14 +253,16 @@ function snapAxisToGrid(centerValue, worldSpan, halfGrid) {
 
 /**
  * Calcula a posição (x, y, z) presa ao grid e dentro dos limites do tabuleiro quadrado
- * (N x N), levando em conta as dimensões base da primitiva, a escala atual e a rotação Y.
+ * (N x N), levando em conta as dimensões base da primitiva, a escala atual, a rotação Y
+ * e a elevação da base (`baseY`, onde 0 = chão e > 0 = empilhado ou no ar).
  */
 export function snapBlockPositionToGrid({
   type,
   position,
   scale = { x: 1, y: 1, z: 1 },
   rotationY = 0,
-  gridSize = 16
+  gridSize = 16,
+  baseY = 0
 }) {
   const footprint = getBlockWorldFootprint(type, scale, rotationY);
   const halfGrid = Math.max(4, (Number(gridSize) || 16) / 2);
@@ -265,9 +277,55 @@ export function snapBlockPositionToGrid({
 
   return {
     x: snapAxisToGrid(rawX, alignedWidthX, halfGrid),
-    y: roundPrecision(computeGroundedY(type, sy), 4),
+    y: roundPrecision(computeGroundedY(type, sy, baseY), 4),
     z: snapAxisToGrid(rawZ, alignedDepthZ, halfGrid)
   };
+}
+
+/**
+ * Calcula a altura de apoio (topo mais alto abaixo do bloco na projeção XZ)
+ * para empilhamento automático sobre peças existentes (ou 0 se o chão estiver livre).
+ */
+export function computeSupportBaseY({
+  type,
+  position,
+  scale = { x: 1, y: 1, z: 1 },
+  rotationY = 0,
+  existingBlocks = [],
+  ignoreBlockId = null,
+  maxBaseY = Infinity
+}) {
+  if (!Array.isArray(existingBlocks) || existingBlocks.length === 0) {
+    return 0;
+  }
+
+  const { widthX, depthZ } = getBlockWorldFootprint(type, scale, rotationY);
+  const px = Number(position?.x) || 0;
+  const pz = Number(position?.z) || 0;
+  const minX = px - widthX / 2;
+  const maxX = px + widthX / 2;
+  const minZ = pz - depthZ / 2;
+  const maxZ = pz + depthZ / 2;
+
+  let highestTopY = 0;
+
+  for (const other of existingBlocks) {
+    if (!other || (ignoreBlockId !== null && other.id === ignoreBlockId)) {
+      continue;
+    }
+    const box = computeBlockAABB(other);
+    const overlapsXZ =
+      minX < box.maxX - COLLISION_EPSILON &&
+      maxX > box.minX + COLLISION_EPSILON &&
+      minZ < box.maxZ - COLLISION_EPSILON &&
+      maxZ > box.minZ + COLLISION_EPSILON;
+
+    if (overlapsXZ && box.maxY <= maxBaseY + COLLISION_EPSILON && box.maxY > highestTopY) {
+      highestTopY = box.maxY;
+    }
+  }
+
+  return roundPrecision(highestTopY, 4);
 }
 
 /**
@@ -340,12 +398,14 @@ export function hasBlockCollision(candidateBlock, existingBlocks, ignoreBlockId 
  * Retorna { x, y, z } ou null caso não haja espaço livre no tabuleiro.
  */
 export function findNearestFreeGridPosition(block, placedBlocks, gridSize = 16) {
+  const baseY = getBlockBaseY(block);
   const initialPos = snapBlockPositionToGrid({
     type: block.type,
     position: block.position,
     scale: block.scale,
     rotationY: block.rotationY,
-    gridSize
+    gridSize,
+    baseY
   });
 
   if (!hasBlockCollision({ ...block, position: initialPos }, placedBlocks, block.id)) {
@@ -370,7 +430,8 @@ export function findNearestFreeGridPosition(block, placedBlocks, gridSize = 16) 
           },
           scale: block.scale,
           rotationY: block.rotationY,
-          gridSize
+          gridSize,
+          baseY
         });
 
         const key = `${testPos.x},${testPos.z}`;

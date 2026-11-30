@@ -18,6 +18,7 @@ import {
   createBlockMesh,
   disposeBlockMesh,
   findNearestFreeGridPosition,
+  getBlockBaseY,
   hasBlockCollision,
   quantizeBlockScale,
   snapBlockPositionToGrid
@@ -126,6 +127,7 @@ export function createMapEditor({
     if (!blockState) return;
 
     const rotationY = blockState.rotationY ?? THREE.MathUtils.radToDeg(mesh.rotation.y);
+    const currentBaseY = getBlockBaseY(blockState);
 
     // 1. No modo scale, quantiza dimensões para múltiplos de 0.5 célula (meia ou inteira);
     //    no modo translate, preserva a escala atual sem alteração.
@@ -134,13 +136,15 @@ export function createMapEditor({
         ? quantizeBlockScale(type, mesh.scale, appState.gridSize)
         : { ...blockState.scale };
 
-    // 2. Mantém o bloco sempre preso ao grid (X/Z alinhados às células e base em y = 0)
+    // 2. Mantém o bloco sempre preso ao grid e preserva sua elevação baseY atual
+    //    (elevação no ar só pode ser alterada pela barra lateral)
     const snappedPos = snapBlockPositionToGrid({
       type,
       position: mesh.position,
       scale: nextScale,
       rotationY,
-      gridSize: appState.gridSize
+      gridSize: appState.gridSize,
+      baseY: currentBaseY
     });
 
     // 3. Verifica colisão AABB 3D contra todos os demais blocos
@@ -335,13 +339,15 @@ export function createMapEditor({
       return;
     }
 
-    const { type, rotationY } = appState.insertConfig;
+    const { type, rotationY, elevation } = appState.insertConfig;
+    const baseY = elevation > 0 ? elevation : (lastHit.baseY ?? 0);
     const snappedPos = snapBlockPositionToGrid({
       type,
       position: lastHit.point,
       scale: { x: 1, y: 1, z: 1 },
       rotationY,
-      gridSize: appState.gridSize
+      gridSize: appState.gridSize,
+      baseY
     });
 
     const collides = hasBlockCollision(
@@ -408,7 +414,7 @@ export function createMapEditor({
   // --- Eventos de mouse no canvas 3D ---
   function onPointerMove(event) {
     if (appState.activeTool === 'insert') {
-      const hit = grid.updateGhostFromEvent(event);
+      const hit = grid.updateGhostFromEvent(event, blocksGroup.children, appState.blocks);
       onCellHover?.(hit ? hit.cell.label : null);
       if (hit?.snappedPosition) {
         const { type, rotationY } = appState.insertConfig;
@@ -454,17 +460,11 @@ export function createMapEditor({
     if (appState.runtime.isTransformDragging || transformControls.dragging) return;
 
     if (appState.activeTool === 'insert') {
-      const hit = grid.raycastGridFromEvent(event);
-      if (!hit) return;
+      const hit = grid.raycastPlacementFromEvent(event, blocksGroup.children, appState.blocks);
+      if (!hit?.snappedPosition) return;
 
       const { type, color, rotationY } = appState.insertConfig;
-      const snappedPos = snapBlockPositionToGrid({
-        type,
-        position: hit.point,
-        scale: { x: 1.0, y: 1.0, z: 1.0 },
-        rotationY,
-        gridSize: appState.gridSize
-      });
+      const snappedPos = hit.snappedPosition;
 
       const candidate = {
         type,
@@ -488,7 +488,15 @@ export function createMapEditor({
         ...candidate,
         color
       });
-      grid.setGhostBlocked(true);
+      // Atualiza preview imediatamente (ex: empilhar próxima peça sobre a recém-criada)
+      const nextHit = grid.updateGhostFromEvent(event, blocksGroup.children, appState.blocks);
+      if (nextHit?.snappedPosition) {
+        const nextCollides = hasBlockCollision(
+          { type, position: nextHit.snappedPosition, scale: { x: 1, y: 1, z: 1 }, rotationY },
+          appState.blocks
+        );
+        grid.setGhostBlocked(nextCollides);
+      }
       return;
     }
 
@@ -544,12 +552,14 @@ export function createMapEditor({
         const selected = getBlockById(appState.selectedBlockId);
         if (selected) {
           const nextRotationY = ((selected.rotationY + 90) % 360 + 360) % 360;
+          const currentBaseY = getBlockBaseY(selected);
           const snappedPos = snapBlockPositionToGrid({
             type: selected.type,
             position: selected.position,
             scale: selected.scale,
             rotationY: nextRotationY,
-            gridSize: appState.gridSize
+            gridSize: appState.gridSize,
+            baseY: currentBaseY
           });
 
           const candidate = {

@@ -13,6 +13,7 @@ import * as tf from '@tensorflow/tfjs';
 
 export const GESTURE_CLASSES = ['IDLE', 'ORBIT', 'PAN', 'ZOOM'];
 export const LANDMARK_VECTOR_SIZE = 42; // 21 pontos * 2 coordenadas (x, y)
+export const MIN_TRAINING_FRAMES_PER_HAND = 200;
 
 const LOCAL_MODEL_STORAGE_URL = 'localstorage://gesture-model';
 const DEFAULT_STATIC_MODEL_URL = './models/gesture-model/model.json';
@@ -274,7 +275,13 @@ export function createGestureClassifier() {
       throw new Error('Já existe um treinamento em andamento.');
     }
 
-    const minPerHand = options.minPerHand ?? 200;
+    const requestedPerHand = Number(
+      options.framesPerHand ?? options.minPerHand ?? MIN_TRAINING_FRAMES_PER_HAND
+    );
+    const framesPerHand = Math.max(
+      MIN_TRAINING_FRAMES_PER_HAND,
+      Number.isFinite(requestedPerHand) ? Math.round(requestedPerHand) : MIN_TRAINING_FRAMES_PER_HAND
+    );
     const epochs = options.epochs ?? 40;
     const batchSize = options.batchSize ?? 32;
     const onEpochEnd = options.onEpochEnd;
@@ -294,11 +301,14 @@ export function createGestureClassifier() {
         leftSamples = Array.isArray(entry.left) ? entry.left : [];
         rightSamples = Array.isArray(entry.right) ? entry.right : [];
 
-        if (leftSamples.length < minPerHand || rightSamples.length < minPerHand) {
+        if (leftSamples.length < framesPerHand || rightSamples.length < framesPerHand) {
           throw new Error(
-            `Colete ${minPerHand} quadros para a mão esquerda e ${minPerHand} para a mão direita em todos os gestos.`
+            `Colete ao menos ${framesPerHand} quadros para a mão esquerda e ${framesPerHand} para a mão direita em todos os gestos.`
           );
         }
+        // Usa exatamente a quantidade configurada por mão para balancear todos os treinamentos
+        leftSamples = leftSamples.slice(0, framesPerHand);
+        rightSamples = rightSamples.slice(0, framesPerHand);
       } else {
         throw new Error(`Amostras ausentes para o gesto ${className}.`);
       }
@@ -483,7 +493,11 @@ export function createGestureClassifier() {
 /**
  * Exporta o dataset bilateral (mão esquerda + mão direita) em formato JSON para reutilização.
  */
-export function exportDatasetJson(datasetByClass, filename = 'gesture-dataset.json') {
+export function exportDatasetJson(
+  datasetByClass,
+  filename = 'gesture-dataset.json',
+  targetPerHand = MIN_TRAINING_FRAMES_PER_HAND
+) {
   const serializedSamples = {};
   let totalCount = 0;
 
@@ -502,7 +516,7 @@ export function exportDatasetJson(datasetByClass, filename = 'gesture-dataset.js
   const payload = {
     version: '2.0',
     vectorSize: LANDMARK_VECTOR_SIZE,
-    targetPerHand: 200,
+    targetPerHand: Math.max(MIN_TRAINING_FRAMES_PER_HAND, Math.round(Number(targetPerHand) || MIN_TRAINING_FRAMES_PER_HAND)),
     classes: GESTURE_CLASSES,
     createdAt: new Date().toISOString(),
     totalSamples: totalCount,

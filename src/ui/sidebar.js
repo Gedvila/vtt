@@ -18,6 +18,8 @@ import {
 import {
   PRIMITIVE_CATALOG,
   PRIMITIVE_LIST,
+  computeSupportBaseY,
+  getBlockBaseY,
   getBlockLocalWorldDimensions,
   getPrimitiveMetadata,
   hasBlockCollision,
@@ -93,6 +95,19 @@ export function createSidebar(sidebarEl) {
           <span id="insert-rotation-value" class="mono-value">0°</span>
         </div>
       </div>
+
+      <div class="control-group">
+        <div class="label-between">
+          <label class="control-label" for="insert-elevation-slider">Elevação (No Ar)</label>
+          <span id="insert-elevation-value" class="mono-value">Chão / Empilhar</span>
+        </div>
+        <div class="elevation-row">
+          <input type="range" id="insert-elevation-slider" min="0" max="12" step="0.5" value="0" aria-label="Elevação ao inserir no ar" />
+          <input type="number" id="insert-elevation-num" min="0" max="12" step="0.5" value="0" aria-label="Valor da elevação ao inserir" />
+          <button type="button" id="btn-insert-ground" class="btn-secondary btn-compact" title="Voltar para chão / empilhamento automático">Chão</button>
+        </div>
+        <span class="elevation-hint">Em 0: clique sobre peças para empilhar. Acima de 0: insere no ar.</span>
+      </div>
     </section>
 
     <!-- Seção 3: Propriedades do Bloco Selecionado (modo Editar) -->
@@ -136,6 +151,18 @@ export function createSidebar(sidebarEl) {
             <span class="axis-tag axis-z" title="Profundidade em células">Z</span>
             <input type="range" id="scale-z-slider" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Profundidade em células" />
             <input type="number" id="scale-z-num" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Valor da Profundidade em células" />
+          </div>
+        </div>
+
+        <div class="control-group">
+          <div class="label-between">
+            <label class="control-label" for="edit-elevation-slider">Elevação (No Ar)</label>
+            <span id="edit-elevation-value" class="mono-value">0.0</span>
+          </div>
+          <div class="elevation-row">
+            <input type="range" id="edit-elevation-slider" min="0" max="12" step="0.5" value="0" aria-label="Elevação da peça no ar" />
+            <input type="number" id="edit-elevation-num" min="0" max="12" step="0.5" value="0" aria-label="Valor da elevação da peça" />
+            <button type="button" id="btn-edit-land" class="btn-secondary btn-compact" title="Pousar no chão ou empilhar sobre a peça abaixo">Pousar</button>
           </div>
         </div>
 
@@ -228,6 +255,10 @@ export function createSidebar(sidebarEl) {
   const insertColorHexEl = sidebarEl.querySelector('#insert-color-hex');
   const rotateInsertBtn = sidebarEl.querySelector('#btn-rotate-insert');
   const insertRotationValEl = sidebarEl.querySelector('#insert-rotation-value');
+  const insertElevSliderEl = sidebarEl.querySelector('#insert-elevation-slider');
+  const insertElevNumEl = sidebarEl.querySelector('#insert-elevation-num');
+  const insertElevValEl = sidebarEl.querySelector('#insert-elevation-value');
+  const insertGroundBtn = sidebarEl.querySelector('#btn-insert-ground');
 
   // Edição
   const editEmptyHintEl = sidebarEl.querySelector('#edit-empty-hint');
@@ -251,6 +282,10 @@ export function createSidebar(sidebarEl) {
     }
   };
 
+  const editElevSliderEl = sidebarEl.querySelector('#edit-elevation-slider');
+  const editElevNumEl = sidebarEl.querySelector('#edit-elevation-num');
+  const editElevValEl = sidebarEl.querySelector('#edit-elevation-value');
+  const editLandBtn = sidebarEl.querySelector('#btn-edit-land');
   const editRotSliderEl = sidebarEl.querySelector('#edit-rotation-slider');
   const editRotValEl = sidebarEl.querySelector('#edit-rotation-value');
   const editRotMinusBtn = sidebarEl.querySelector('#btn-edit-rot-minus');
@@ -336,6 +371,25 @@ export function createSidebar(sidebarEl) {
 
   rotateInsertBtn.addEventListener('click', () => rotateInsertConfig(90));
 
+  function applyInsertElevationFromUI(rawValue) {
+    const parsed = Number.parseFloat(rawValue);
+    if (!Number.isFinite(parsed)) return;
+    const clamped = Math.min(Math.max(Math.round(parsed * 2) / 2, 0), 12);
+    updateInsertConfig({ elevation: clamped });
+  }
+
+  insertElevSliderEl.addEventListener('input', (event) => {
+    applyInsertElevationFromUI(event.target.value);
+  });
+
+  insertElevNumEl.addEventListener('change', (event) => {
+    applyInsertElevationFromUI(event.target.value);
+  });
+
+  insertGroundBtn.addEventListener('click', () => {
+    updateInsertConfig({ elevation: 0 });
+  });
+
   for (const btn of transformModeButtons) {
     btn.addEventListener('click', () => setTransformMode(btn.dataset.transformMode));
   }
@@ -350,6 +404,7 @@ export function createSidebar(sidebarEl) {
     const meta = getPrimitiveMetadata(block.type);
     const baseDim = meta.baseSize[axis];
     const maxDim = axis === 'y' ? 8.0 : Math.min(8.0, appState.gridSize);
+    const currentBaseY = getBlockBaseY(block);
 
     // Quantiza sempre para múltiplos de 0.5 célula (meia célula ou célula inteira)
     const quantizedWorldDim = quantizeWorldDimToHalfCell(parsed, baseDim, maxDim);
@@ -361,7 +416,8 @@ export function createSidebar(sidebarEl) {
       position: block.position,
       scale: nextScale,
       rotationY: block.rotationY,
-      gridSize: appState.gridSize
+      gridSize: appState.gridSize,
+      baseY: currentBaseY
     });
 
     const candidate = {
@@ -406,16 +462,87 @@ export function createSidebar(sidebarEl) {
     });
   }
 
+  function applyEditElevationFromUI(rawValue) {
+    const block = getBlockById(appState.selectedBlockId);
+    if (!block) return;
+
+    const parsed = Number.parseFloat(rawValue);
+    if (!Number.isFinite(parsed)) return;
+
+    const nextBaseY = Math.min(Math.max(Math.round(parsed * 2) / 2, 0), 12);
+    const snappedPos = snapBlockPositionToGrid({
+      type: block.type,
+      position: block.position,
+      scale: block.scale,
+      rotationY: block.rotationY,
+      gridSize: appState.gridSize,
+      baseY: nextBaseY
+    });
+
+    const candidate = {
+      id: block.id,
+      type: block.type,
+      position: snappedPos,
+      scale: block.scale,
+      rotationY: block.rotationY
+    };
+
+    if (hasBlockCollision(candidate, appState.blocks, block.id)) {
+      syncSelectedBlockUI();
+      showFeedback('Não é possível mover para esta altura: espaço ocupado.', 'error');
+      return;
+    }
+
+    updateBlockInState(
+      block.id,
+      {
+        position: {
+          x: roundTo(snappedPos.x, 3),
+          y: roundTo(snappedPos.y, 4),
+          z: roundTo(snappedPos.z, 3)
+        }
+      },
+      'sidebar'
+    );
+  }
+
+  editElevSliderEl.addEventListener('input', (event) => {
+    applyEditElevationFromUI(event.target.value);
+  });
+
+  editElevNumEl.addEventListener('change', (event) => {
+    applyEditElevationFromUI(event.target.value);
+  });
+
+  editLandBtn.addEventListener('click', () => {
+    const block = getBlockById(appState.selectedBlockId);
+    if (!block) return;
+
+    const currentBaseY = getBlockBaseY(block);
+    const supportY = computeSupportBaseY({
+      type: block.type,
+      position: block.position,
+      scale: block.scale,
+      rotationY: block.rotationY,
+      existingBlocks: appState.blocks,
+      ignoreBlockId: block.id,
+      maxBaseY: currentBaseY
+    });
+    applyEditElevationFromUI(supportY);
+  });
+
   function applyRotationFromUI(nextDegrees) {
     const block = getBlockById(appState.selectedBlockId);
     if (!block) return;
     const normalized = ((Math.round(nextDegrees) % 360) + 360) % 360;
+    const currentBaseY = getBlockBaseY(block);
     const snappedPos = snapBlockPositionToGrid({
       type: block.type,
       position: block.position,
       scale: block.scale,
       rotationY: normalized,
-      gridSize: appState.gridSize
+      gridSize: appState.gridSize,
+      baseY: currentBaseY
     });
 
     const candidate = {
@@ -539,7 +666,7 @@ export function createSidebar(sidebarEl) {
   }
 
   function syncInsertUI() {
-    const { type, color, rotationY } = appState.insertConfig;
+    const { type, color, rotationY, elevation = 0 } = appState.insertConfig;
     const normalizedColor = color.toLowerCase();
 
     for (const btn of primitiveSelectorEl.querySelectorAll('.primitive-btn')) {
@@ -553,6 +680,13 @@ export function createSidebar(sidebarEl) {
     }
     insertColorHexEl.textContent = normalizedColor;
     insertRotationValEl.textContent = `${Math.round(rotationY)}°`;
+
+    insertElevSliderEl.value = String(elevation);
+    if (document.activeElement !== insertElevNumEl) {
+      insertElevNumEl.value = String(elevation);
+    }
+    insertElevValEl.textContent = elevation > 0 ? `Ar: ${elevation.toFixed(1)}` : 'Chão / Empilhar';
+    insertGroundBtn.disabled = elevation === 0;
   }
 
   function syncTransformModeUI() {
@@ -584,6 +718,13 @@ export function createSidebar(sidebarEl) {
         scaleInputs[axis].num.value = String(val);
       }
     }
+
+    const baseY = roundTo(getBlockBaseY(block), 2);
+    editElevSliderEl.value = String(baseY);
+    if (document.activeElement !== editElevNumEl) {
+      editElevNumEl.value = String(baseY);
+    }
+    editElevValEl.textContent = baseY > 0 ? `${baseY.toFixed(1)} (Ar/Pilha)` : '0.0 (Chão)';
 
     const rotDeg = Math.round(((block.rotationY % 360) + 360) % 360);
     editRotSliderEl.value = String(rotDeg);

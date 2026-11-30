@@ -30,7 +30,8 @@ export const initialState = {
   insertConfig: {
     type: 'cube',                    // 'cube' | 'parallelepiped' | 'rectangle' | 'sphere' | 'arch'
     color: '#7a7f87',
-    rotationY: 0                     // graus (0, 90, 180, 270)
+    rotationY: 0,                    // graus (0, 90, 180, 270)
+    elevation: 0                     // altura da base no ar (0 = chão/empilhar automático; >0 = no ar pela barra lateral)
   },
   gridSize: 16,
   blocks: [],                        // Lista de BlockData conforme schema 5.1
@@ -57,6 +58,7 @@ export const initialState = {
     debounceFrames: 5,               // frames consecutivos para confirmar troca de estado (4 a 5+)
     confidenceThreshold: 0.85,       // probabilidade mínima da MLP (abaixo disso -> IDLE/NEUTRO)
     motionLerp: 0.35,                // fator de amortecimento (lerp) nos deltas da câmera
+    trainingFramesPerHand: 200,      // quantidade de quadros por mão usados em todos os treinamentos (mín. 200)
     orbitSensitivity: 4.05,          // +10% sobre 3.68
     panSensitivity: 15.18,           // +10% sobre 13.8
     zoomSensitivity: 14.4            // -20% sobre 18.0
@@ -150,8 +152,13 @@ export function setTransformMode(mode) {
 
 export function updateInsertConfig(partial) {
   Object.assign(appState.insertConfig, partial);
-  // Normaliza rotationY para [0, 360)
+  // Normaliza rotationY para [0, 360) e elevation para [0, 12] em passos de 0.5
   appState.insertConfig.rotationY = ((appState.insertConfig.rotationY % 360) + 360) % 360;
+  const rawElevation = Number(appState.insertConfig.elevation);
+  const clampedElev = Number.isFinite(rawElevation)
+    ? Math.min(Math.max(rawElevation, 0), 12)
+    : 0;
+  appState.insertConfig.elevation = Math.round(clampedElev * 2) / 2;
   stateEvents.emit('insertConfig:change', { ...appState.insertConfig });
 }
 

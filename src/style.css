@@ -408,6 +408,19 @@ input[type='number']:focus {
   gap: 8px;
 }
 
+.elevation-row {
+  display: grid;
+  grid-template-columns: 1fr 52px auto;
+  align-items: center;
+  gap: 6px;
+}
+
+.elevation-hint {
+  font-size: 10.5px;
+  line-height: 1.35;
+  color: var(--text-secondary);
+}
+
 .btn-secondary {
   flex: 1;
   padding: 7px 10px;
@@ -868,6 +881,27 @@ input[type='number']:focus {
   font-size: 11.5px;
   line-height: 1.4;
   color: var(--text-secondary);
+}
+
+.cal-frames-config {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  border: 1px solid var(--panel-border);
+}
+
+.cal-frames-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+#cal-frames-input {
+  width: 72px;
 }
 
 .cal-classes-list {

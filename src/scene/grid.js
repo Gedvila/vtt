@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import {
+  computeGroundedY,
+  computeSupportBaseY,
   createGhostMesh,
   disposeBlockMesh,
   getBaseHeight,
@@ -152,15 +154,17 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
   tabletopBase.receiveShadow = true;
   scene.add(tabletopBase);
 
-  // Raycaster e vetor NDC reutilizados para evitar alocações a cada pointermove
+  // Raycaster, vetor NDC e normal auxiliar reutilizados para evitar alocações
   const raycaster = new THREE.Raycaster();
   const pointerNdc = new THREE.Vector2();
+  const worldNormalAux = new THREE.Vector3();
 
   // Estado atual do preview fantasma (ghost mesh)
   const ghostState = {
     type: options.initialInsertConfig?.type || 'cube',
     color: options.initialInsertConfig?.color || '#7a7f87',
     rotationY: options.initialInsertConfig?.rotationY || 0,
+    elevation: options.initialInsertConfig?.elevation || 0,
     enabled: true,
     blocked: false
   };
@@ -221,21 +225,38 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
   /**
    * Calcula a posição presa ao grid atual para qualquer bloco (inserção, movimento ou edição).
    */
-  function snapPositionForBlock({ type, position, scale, rotationY }) {
+  function snapPositionForBlock({ type, position, scale, rotationY, baseY = 0 }) {
     return snapBlockPositionToGrid({
       type,
       position,
       scale,
       rotationY,
-      gridSize: currentGridSize
+      gridSize: currentGridSize,
+      baseY
     });
+  }
+
+  function pointToCellInfo(point) {
+    const clampedX = Math.min(Math.max(point.x, -currentHalfSize), currentHalfSize - 1e-6);
+    const clampedZ = Math.min(Math.max(point.z, -currentHalfSize), currentHalfSize - 1e-6);
+    const col = Math.floor(clampedX + currentHalfSize);
+    const row = Math.floor(clampedZ + currentHalfSize);
+    return {
+      snapped: {
+        x: Math.floor(clampedX) + 0.5,
+        z: Math.floor(clampedZ) + 0.5
+      },
+      cell: {
+        col,
+        row,
+        label: `${columnToLabel(col)}${row + 1}`
+      }
+    };
   }
 
   /**
    * Converte coordenadas de tela do mouse para NDC [-1, +1] e realiza o
-   * raycasting contra o plano do tabuleiro, retornando a célula com snap:
-   *   snapped.x = Math.floor(point.x) + 0.5
-   *   snapped.z = Math.floor(point.z) + 0.5
+   * raycasting contra o plano do tabuleiro, retornando a célula com snap.
    */
   function raycastGridFromEvent(pointerEvent) {
     const rect = renderer.domElement.getBoundingClientRect();
@@ -251,28 +272,134 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     }
 
     const point = hits[0].point;
-
-    const clampedX = Math.min(Math.max(point.x, -currentHalfSize), currentHalfSize - 1e-6);
-    const clampedZ = Math.min(Math.max(point.z, -currentHalfSize), currentHalfSize - 1e-6);
-
-    const snappedX = Math.floor(clampedX) + 0.5;
-    const snappedZ = Math.floor(clampedZ) + 0.5;
-
-    const col = Math.floor(clampedX + currentHalfSize);
-    const row = Math.floor(clampedZ + currentHalfSize);
-
+    const info = pointToCellInfo(point);
     return {
       point,
-      snapped: { x: snappedX, z: snappedZ },
-      cell: {
-        col,
-        row,
-        label: `${columnToLabel(col)}${row + 1}`
-      }
+      snapped: info.snapped,
+      cell: info.cell
     };
   }
 
-  function setGhostConfig({ type, color, rotationY } = {}) {
+  /**
+   * Raycast completo de posicionamento no modo Inserir:
+   * - Se `ghostState.elevation > 0` (definido pela barra lateral): projeta no grid e
+   *   posiciona a peça flutuando no ar na altura exata escolhida.
+   * - Se `ghostState.elevation === 0`: testa chão + peças existentes, empilhando
+   *   automaticamente sobre o topo de blocos clicados ou encostando nas faces laterais.
+   */
+  function raycastPlacementFromEvent(pointerEvent, blockMeshes = [], existingBlocks = []) {
+    const rect = renderer.domElement.getBoundingClientRect();
+    if (rect.width === 0 || rect.height === 0) return null;
+
+    pointerNdc.x = ((pointerEvent.clientX - rect.left) / rect.width) * 2 - 1;
+    pointerNdc.y = -((pointerEvent.clientY - rect.top) / rect.height) * 2 + 1;
+
+    raycaster.setFromCamera(pointerNdc, camera);
+
+    const { type, rotationY, elevation } = ghostState;
+    const unitScale = { x: 1, y: 1, z: 1 };
+
+    // 1. Modo No Ar (ativado exclusivamente pela barra lateral com elevação > 0)
+    if (elevation > 0) {
+      const groundHits = raycaster.intersectObject(groundMesh, false);
+      if (groundHits.length === 0) return null;
+
+      const point = groundHits[0].point;
+      const snappedPosition = snapPositionForBlock({
+        type,
+        position: point,
+        scale: unitScale,
+        rotationY,
+        baseY: elevation
+      });
+      const info = pointToCellInfo(snappedPosition);
+      return {
+        point,
+        snapped: info.snapped,
+        cell: info.cell,
+        snappedPosition,
+        baseY: elevation
+      };
+    }
+
+    // 2. Modo Chão / Empilhamento automático (chão + blocos existentes)
+    const targets = blockMeshes.length > 0 ? [groundMesh, ...blockMeshes] : [groundMesh];
+    const hits = raycaster.intersectObjects(targets, false);
+    if (hits.length === 0) return null;
+
+    const firstHit = hits[0];
+    let targetPoint = firstHit.point;
+    let baseY = 0;
+
+    if (firstHit.object !== groundMesh) {
+      if (firstHit.face) {
+        worldNormalAux
+          .copy(firstHit.face.normal)
+          .transformDirection(firstHit.object.matrixWorld);
+      } else {
+        worldNormalAux.set(0, 1, 0);
+      }
+
+      if (worldNormalAux.y >= 0.45) {
+        // Acertou o topo de um bloco -> empilha sobre a maior superfície abaixo do footprint
+        const tentativeXZ = snapPositionForBlock({
+          type,
+          position: firstHit.point,
+          scale: unitScale,
+          rotationY,
+          baseY: 0
+        });
+        baseY = computeSupportBaseY({
+          type,
+          position: tentativeXZ,
+          scale: unitScale,
+          rotationY,
+          existingBlocks
+        });
+      } else {
+        // Acertou a face lateral -> desloca levemente para fora da face para encostar ao lado
+        targetPoint = {
+          x: firstHit.point.x + worldNormalAux.x * 0.25,
+          y: firstHit.point.y,
+          z: firstHit.point.z + worldNormalAux.z * 0.25
+        };
+        const tentativeXZ = snapPositionForBlock({
+          type,
+          position: targetPoint,
+          scale: unitScale,
+          rotationY,
+          baseY: 0
+        });
+        baseY = computeSupportBaseY({
+          type,
+          position: tentativeXZ,
+          scale: unitScale,
+          rotationY,
+          existingBlocks,
+          maxBaseY: Math.max(0, firstHit.point.y)
+        });
+      }
+    }
+
+    const snappedPosition = snapPositionForBlock({
+      type,
+      position: targetPoint,
+      scale: unitScale,
+      rotationY,
+      baseY
+    });
+    const info = pointToCellInfo(snappedPosition);
+
+    return {
+      point: targetPoint,
+      snapped: info.snapped,
+      cell: info.cell,
+      snappedPosition,
+      baseY
+    };
+  }
+
+  function setGhostConfig({ type, color, rotationY, elevation } = {}) {
     if (type && type !== ghostState.type) {
       ghostState.type = type;
       ghostMesh.geometry = getSharedGeometry(type);
@@ -292,12 +419,19 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
       ghostMesh.rotation.y = THREE.MathUtils.degToRad(rotationY);
     }
 
+    if (typeof elevation === 'number' && Number.isFinite(elevation)) {
+      ghostState.elevation = Math.max(0, elevation);
+    }
+
     if (lastHit) {
+      const nextBaseY =
+        ghostState.elevation > 0 ? ghostState.elevation : (lastHit.baseY ?? 0);
       const snappedPos = snapPositionForBlock({
         type: ghostState.type,
         position: lastHit.point,
         scale: { x: 1, y: 1, z: 1 },
-        rotationY: ghostState.rotationY
+        rotationY: ghostState.rotationY,
+        baseY: nextBaseY
       });
       ghostMesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
     }
@@ -334,13 +468,13 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     lastHit = null;
   }
 
-  function updateGhostFromEvent(pointerEvent) {
+  function updateGhostFromEvent(pointerEvent, blockMeshes = [], existingBlocks = []) {
     if (!ghostState.enabled) {
       ghostMesh.visible = false;
       return null;
     }
 
-    const hit = raycastGridFromEvent(pointerEvent);
+    const hit = raycastPlacementFromEvent(pointerEvent, blockMeshes, existingBlocks);
     lastHit = hit;
 
     if (!hit) {
@@ -349,18 +483,10 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
       return null;
     }
 
-    const snappedPos = snapPositionForBlock({
-      type: ghostState.type,
-      position: hit.point,
-      scale: { x: 1, y: 1, z: 1 },
-      rotationY: ghostState.rotationY
-    });
-    ghostMesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
+    const { x, y, z } = hit.snappedPosition;
+    ghostMesh.position.set(x, y, z);
     ghostMesh.visible = true;
-    return {
-      ...hit,
-      snappedPosition: snappedPos
-    };
+    return hit;
   }
 
   function dispose() {
@@ -391,6 +517,7 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     snapPositionForBlock,
     redrawGridTexture,
     raycastGridFromEvent,
+    raycastPlacementFromEvent,
     setGhostConfig,
     setGhostBlocked,
     setGhostEnabled,

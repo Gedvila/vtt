@@ -1,10 +1,16 @@
 import {
+  appState,
+  stateEvents,
+  updateVisionConfig
+} from '../state.js';
+import {
   GESTURE_CLASSES,
+  MIN_TRAINING_FRAMES_PER_HAND,
   exportDatasetJson,
   importDatasetJson
 } from '../vision/gestureClassifier.js';
 
-const TARGET_PER_HAND = 200;
+const MAX_TRAINING_FRAMES_PER_HAND = 1000;
 const HANDS = [
   { id: 'left', shortLabel: 'Mão Esq.', fullLabel: 'Mão Esquerda' },
   { id: 'right', shortLabel: 'Mão Dir.', fullLabel: 'Mão Direita' }
@@ -17,10 +23,16 @@ const CLASS_UI_INFO = [
   { id: 'ZOOM', label: 'Zoom', hint: 'Pinça (polegar + indicador)' }
 ];
 
+function sanitizeFramesPerHand(raw) {
+  const parsed = Math.round(Number(raw));
+  if (!Number.isFinite(parsed)) return MIN_TRAINING_FRAMES_PER_HAND;
+  return Math.min(Math.max(parsed, MIN_TRAINING_FRAMES_PER_HAND), MAX_TRAINING_FRAMES_PER_HAND);
+}
+
 /**
  * Painel recolhível discreto de calibração bilateral de gestos:
- * coleta 200 quadros com a mão esquerda e 200 quadros com a mão direita para cada
- * um dos 4 gestos, treina o modelo no navegador e permite exportar/importar modelo e amostras.
+ * permite ao usuário definir a quantidade de quadros por mão (mínimo 200),
+ * aplicada uniformemente a todas as posturas e treinamentos.
  */
 export function createCalibrationPanel({
   panelEl,
@@ -42,6 +54,12 @@ export function createCalibrationPanel({
   let isOpen = false;
   let recordingTarget = null; // { classId, handId, targetCount } | null
 
+  function getTargetPerHand() {
+    return sanitizeFramesPerHand(appState.visionConfig.trainingFramesPerHand);
+  }
+
+  const initialTarget = getTargetPerHand();
+
   panelEl.hidden = true;
   panelEl.innerHTML = `
     <header class="cal-header">
@@ -52,15 +70,31 @@ export function createCalibrationPanel({
       <button type="button" id="btn-cal-close" class="cal-close-btn" title="Fechar calibração">×</button>
     </header>
 
-    <p class="cal-intro">
-      Grave <strong>200 quadros da mão esquerda</strong> e <strong>200 quadros da mão direita</strong> para cada postura, variando levemente ângulo e distância.
+    <div class="cal-frames-config">
+      <label class="control-label" for="cal-frames-input">Quadros por mão (mín. 200)</label>
+      <div class="cal-frames-controls">
+        <input
+          type="number"
+          id="cal-frames-input"
+          min="${MIN_TRAINING_FRAMES_PER_HAND}"
+          max="${MAX_TRAINING_FRAMES_PER_HAND}"
+          step="50"
+          value="${initialTarget}"
+          aria-label="Quantidade de quadros por mão para treinamento"
+        />
+        <span id="cal-frames-total" class="mono-value">Total: ${initialTarget * 8}</span>
+      </div>
+    </div>
+
+    <p id="cal-intro-text" class="cal-intro">
+      Grave <strong>${initialTarget} quadros da mão esquerda</strong> e <strong>${initialTarget} quadros da mão direita</strong> para cada postura, variando levemente ângulo e distância.
     </p>
 
     <div id="cal-classes-list" class="cal-classes-list"></div>
 
     <div class="cal-train-block">
       <button type="button" id="btn-cal-train" class="btn-primary">
-        Treinar Reconhecimento (0 / 1600)
+        Treinar Reconhecimento (0 / ${initialTarget * 8})
       </button>
       <div id="cal-progress-wrap" class="cal-progress-wrap" hidden>
         <div class="cal-progress-track">
@@ -90,6 +124,9 @@ export function createCalibrationPanel({
 
   const closeBtn = panelEl.querySelector('#btn-cal-close');
   const modeBadgeEl = panelEl.querySelector('#cal-mode-badge');
+  const framesInputEl = panelEl.querySelector('#cal-frames-input');
+  const framesTotalEl = panelEl.querySelector('#cal-frames-total');
+  const introTextEl = panelEl.querySelector('#cal-intro-text');
   const classesListEl = panelEl.querySelector('#cal-classes-list');
   const trainBtn = panelEl.querySelector('#btn-cal-train');
   const progressWrapEl = panelEl.querySelector('#cal-progress-wrap');
@@ -140,16 +177,37 @@ export function createCalibrationPanel({
       return;
     }
 
+    const targetPerHand = getTargetPerHand();
     const currentCount = dataset[classId][handId].length;
     const targetCount =
-      currentCount < TARGET_PER_HAND
-        ? TARGET_PER_HAND
-        : currentCount + TARGET_PER_HAND;
+      currentCount < targetPerHand
+        ? targetPerHand
+        : currentCount + targetPerHand;
 
     recordingTarget = { classId, handId, targetCount };
     syncRowsUI();
     onCollectingChange?.(true);
   }
+
+  function applyFramesPerHandFromInput(rawValue) {
+    const rawNum = Number(rawValue);
+    const sanitized = sanitizeFramesPerHand(rawValue);
+
+    if (Number.isFinite(rawNum) && rawNum < MIN_TRAINING_FRAMES_PER_HAND) {
+      showFeedback(
+        `O mínimo permitido para treinamento é de ${MIN_TRAINING_FRAMES_PER_HAND} quadros por mão.`,
+        'info'
+      );
+    }
+
+    framesInputEl.value = String(sanitized);
+    updateVisionConfig({ trainingFramesPerHand: sanitized });
+    syncRowsUI();
+  }
+
+  framesInputEl.addEventListener('change', (event) => {
+    applyFramesPerHandFromInput(event.target.value);
+  });
 
   // Constrói os 4 cartões de gesto, cada um com gravação separada para Mão Esquerda e Mão Direita
   for (const info of CLASS_UI_INFO) {
@@ -161,7 +219,7 @@ export function createCalibrationPanel({
           <strong>${info.label}</strong>
           <span class="cal-class-hint"> · ${info.hint}</span>
         </div>
-        <span class="mono-value cal-count" data-total="${info.id}">0 / ${TARGET_PER_HAND * 2}</span>
+        <span class="mono-value cal-count" data-total="${info.id}">0 / ${initialTarget * 2}</span>
       </div>
       <div class="cal-hands-grid">
         ${HANDS.map(
@@ -169,7 +227,7 @@ export function createCalibrationPanel({
           <div class="cal-hand-slot" data-slot="${info.id}-${hand.id}">
             <div class="cal-hand-head">
               <span class="cal-hand-label">${hand.shortLabel}</span>
-              <span class="mono-value cal-hand-count" data-count="${info.id}-${hand.id}">0/${TARGET_PER_HAND}</span>
+              <span class="mono-value cal-hand-count" data-count="${info.id}-${hand.id}">0/${initialTarget}</span>
             </div>
             <div class="cal-mini-bar">
               <div class="cal-mini-fill" data-bar="${info.id}-${hand.id}"></div>
@@ -226,22 +284,35 @@ export function createCalibrationPanel({
   }
 
   function syncRowsUI() {
+    const targetPerHand = getTargetPerHand();
+    const totalTarget = GESTURE_CLASSES.length * HANDS.length * targetPerHand;
+
+    if (document.activeElement !== framesInputEl) {
+      framesInputEl.value = String(targetPerHand);
+    }
+    framesInputEl.disabled = Boolean(recordingTarget) || classifier.isTraining();
+    framesTotalEl.textContent = `Total: ${totalTarget}`;
+    introTextEl.innerHTML = `Grave <strong>${targetPerHand} quadros da mão esquerda</strong> e <strong>${targetPerHand} quadros da mão direita</strong> para cada postura, variando levemente ângulo e distância.`;
+
     let allHandsComplete = true;
-    let totalSamples = 0;
-    const totalTarget = GESTURE_CLASSES.length * HANDS.length * TARGET_PER_HAND;
+    let totalCollected = 0;
+    let totalEffective = 0;
 
     for (const cls of GESTURE_CLASSES) {
       const ref = rowRefs[cls];
       const leftCount = dataset[cls].left.length;
       const rightCount = dataset[cls].right.length;
-      const classTotal = leftCount + rightCount;
-      totalSamples += classTotal;
+      totalCollected += leftCount + rightCount;
 
-      ref.totalEl.textContent = `${classTotal} / ${TARGET_PER_HAND * 2}`;
+      const effectiveClassTotal =
+        Math.min(leftCount, targetPerHand) + Math.min(rightCount, targetPerHand);
+      totalEffective += effectiveClassTotal;
+
+      ref.totalEl.textContent = `${effectiveClassTotal} / ${targetPerHand * 2}`;
 
       for (const hand of HANDS) {
         const count = dataset[cls][hand.id].length;
-        if (count < TARGET_PER_HAND) {
+        if (count < targetPerHand) {
           allHandsComplete = false;
         }
 
@@ -250,13 +321,17 @@ export function createCalibrationPanel({
           Boolean(recordingTarget) &&
           recordingTarget.classId === cls &&
           recordingTarget.handId === hand.id;
-        const pct = Math.min((count / TARGET_PER_HAND) * 100, 100);
+        const pct = Math.min((count / targetPerHand) * 100, 100);
 
-        handRef.countEl.textContent = `${count}/${TARGET_PER_HAND}`;
+        handRef.countEl.textContent = `${count}/${targetPerHand}`;
         handRef.barEl.style.width = `${pct}%`;
-        handRef.barEl.classList.toggle('is-complete', count >= TARGET_PER_HAND);
+        handRef.barEl.classList.toggle('is-complete', count >= targetPerHand);
         handRef.slotEl.classList.toggle('is-recording', isRec);
-        handRef.recBtn.textContent = isRec ? 'Parar' : count >= TARGET_PER_HAND ? '+200' : 'Gravar';
+        handRef.recBtn.textContent = isRec
+          ? 'Parar'
+          : count >= targetPerHand
+            ? `+${targetPerHand}`
+            : 'Gravar';
         handRef.recBtn.classList.toggle('is-recording', isRec);
         handRef.recBtn.disabled = classifier.isTraining();
       }
@@ -264,16 +339,16 @@ export function createCalibrationPanel({
 
     trainBtn.disabled = !allHandsComplete || classifier.isTraining();
     trainBtn.textContent = allHandsComplete
-      ? `Treinar Reconhecimento (${totalSamples} quadros)`
-      : `Treinar Reconhecimento (${totalSamples} / ${totalTarget})`;
-    exportDataBtn.disabled = totalSamples === 0 || classifier.isTraining();
-    clearDataBtn.disabled = totalSamples === 0 || classifier.isTraining();
+      ? `Treinar Reconhecimento (${totalTarget} quadros)`
+      : `Treinar Reconhecimento (${totalEffective} / ${totalTarget})`;
+    exportDataBtn.disabled = totalCollected === 0 || classifier.isTraining();
+    clearDataBtn.disabled = totalCollected === 0 || classifier.isTraining();
     syncModeUI();
   }
 
   /**
    * Recebe um vetor normalizado de 42 posições capturado da mão no loop principal.
-   * Quando uma mão/gesto está gravando, armazena até atingir 200 quadros do lote.
+   * Quando uma mão/gesto está gravando, armazena até atingir o lote configurado.
    */
   function pushNormalizedSample(normalizedVector) {
     if (!isOpen || !recordingTarget || !normalizedVector) return false;
@@ -308,6 +383,7 @@ export function createCalibrationPanel({
 
   trainBtn.addEventListener('click', async () => {
     stopRecording();
+    const targetPerHand = getTargetPerHand();
     progressWrapEl.hidden = false;
     progressFillEl.style.width = '0%';
     progressTextEl.textContent = 'Iniciando treinamento bilateral...';
@@ -315,7 +391,7 @@ export function createCalibrationPanel({
 
     try {
       const metrics = await classifier.train(dataset, {
-        minPerHand: TARGET_PER_HAND,
+        framesPerHand: targetPerHand,
         epochs: 40,
         batchSize: 32,
         onEpochEnd: ({ epoch, totalEpochs, loss, valAccuracy }) => {
@@ -369,7 +445,7 @@ export function createCalibrationPanel({
   });
 
   exportDataBtn.addEventListener('click', () => {
-    const payload = exportDatasetJson(dataset, 'gesture-dataset.json');
+    const payload = exportDatasetJson(dataset, 'gesture-dataset.json', getTargetPerHand());
     showFeedback(`Amostras exportadas (${payload.totalSamples} quadros).`, 'success');
   });
 
@@ -416,6 +492,12 @@ export function createCalibrationPanel({
     showFeedback('Voltando ao reconhecimento padrão.', 'info');
   });
 
+  const unsubVision = stateEvents.on('visionConfig:change', () => {
+    if (isOpen) {
+      syncRowsUI();
+    }
+  });
+
   function setOpen(nextOpen) {
     isOpen = Boolean(nextOpen);
     panelEl.hidden = !isOpen;
@@ -434,6 +516,7 @@ export function createCalibrationPanel({
 
   function dispose() {
     window.removeEventListener('keydown', onWindowKeyDown);
+    unsubVision();
     stopRecording();
     if (feedbackTimerId !== null) {
       clearTimeout(feedbackTimerId);
