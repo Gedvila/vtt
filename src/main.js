@@ -3,6 +3,7 @@ import Stats from 'stats.js';
 import {
   appState,
   replaceBlocksInState,
+  setGridSize,
   stateEvents,
   updateRuntimeState,
   updateVisionConfig
@@ -121,20 +122,36 @@ function bootstrap() {
     onCellHover: (cellLabel) => sidebar.setHoveredCell(cellLabel)
   });
 
-  // 6. Restauração automática do último mapa e salvamento contínuo
+  // 6. Restauração automática do último mapa, tamanho do tabuleiro e salvamento contínuo
   const restoredMap = loadFromLocalStorage();
-  if (restoredMap && restoredMap.blocks.length > 0) {
-    replaceBlocksInState(restoredMap.blocks);
-    sidebar.showFeedback(
-      `Último mapa restaurado (${restoredMap.blocks.length} peças).`,
-      'info'
-    );
+  if (restoredMap) {
+    if (restoredMap.grid?.size) {
+      setGridSize(restoredMap.grid.size);
+      grid.setGridSize(appState.gridSize);
+      sceneCtx.updateSceneForGridSize(appState.gridSize);
+    }
+    if (restoredMap.blocks.length > 0) {
+      replaceBlocksInState(restoredMap.blocks);
+      sidebar.showFeedback(
+        `Último mapa restaurado (${restoredMap.blocks.length} peças).`,
+        'info'
+      );
+    }
+  } else {
+    sceneCtx.updateSceneForGridSize(appState.gridSize);
   }
+
+  stateEvents.on('gridSize:change', (nextSize) => {
+    grid.setGridSize(nextSize);
+    sceneCtx.updateSceneForGridSize(nextSize);
+    saveToLocalStorage(appState);
+  });
+
   stateEvents.on('blocks:change', () => {
     saveToLocalStorage(appState);
   });
 
-  // 7. Canvases de visão (320x240) e tela da câmera na cena 3D
+  // 7. Canvases de visão (320x240)
   const captureCanvas = document.createElement('canvas');
   captureCanvas.width = VISION_WIDTH;
   captureCanvas.height = VISION_HEIGHT;
@@ -158,8 +175,6 @@ function bootstrap() {
     'Câmera',
     'Aguardando permissão...'
   );
-
-  sceneCtx.attachPdiMonitor(displayCanvas, appState.visionConfig.show3DPdiMonitor);
 
   // 8. Classificador neural MLP, reconhecedor temporal, painel de calibração, HUD e ajustes
   const gestureClassifier = createGestureClassifier();
@@ -273,7 +288,6 @@ function bootstrap() {
         'Câmera indisponível',
         'Use mouse e teclado normalmente'
       );
-      sceneCtx.updatePdiMonitorTexture();
     }
   }
 
@@ -408,27 +422,22 @@ function bootstrap() {
               appState.pdiConfig
             );
             if (ok) {
-              sceneCtx.updatePdiMonitorTexture();
               scheduleHandInference(pdiOutputCanvas);
             }
           }
         } else if (pdiConfigDirty && hasCapturedFrame) {
           pdiConfigDirty = false;
-          const { ok } = processFrame(
+          processFrame(
             captureCanvas,
             pdiOutputCanvas,
             displayCanvas,
             appState.pdiConfig
           );
-          if (ok) {
-            sceneCtx.updatePdiMonitorTexture();
-          }
         }
       } else if (hasNewVideoFrame) {
         const drew = drawMirroredFrame(videoEl, displayCanvas);
         if (drew) {
           lastVideoTime = videoEl.currentTime;
-          sceneCtx.updatePdiMonitorTexture();
         }
       }
     }

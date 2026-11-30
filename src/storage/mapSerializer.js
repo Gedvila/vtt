@@ -1,4 +1,4 @@
-import { VALID_BLOCK_TYPES, generateBlockId } from '../state.js';
+import { VALID_BLOCK_TYPES, generateBlockId, normalizeGridSize } from '../state.js';
 import { computeGroundedY } from '../scene/blocks.js';
 
 export const MAP_SCHEMA_VERSION = '1.0';
@@ -209,7 +209,7 @@ export function validateMapPayload(jsonObj) {
       updatedAt: typeof jsonObj.meta?.updatedAt === 'string' ? jsonObj.meta.updatedAt : nowIso
     },
     grid: {
-      size: Number.isFinite(jsonObj.grid?.size) ? jsonObj.grid.size : 16,
+      size: normalizeGridSize(jsonObj.grid?.size ?? 16),
       cellSize: Number.isFinite(jsonObj.grid?.cellSize) ? jsonObj.grid.cellSize : 1
     },
     blocks: normalizedBlocks

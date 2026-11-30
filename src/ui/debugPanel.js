@@ -1,6 +1,9 @@
 import GUI from 'lil-gui';
 import {
+  GRID_SIZE_MAX,
+  GRID_SIZE_MIN,
   appState,
+  setGridSize,
   stateEvents,
   updatePdiConfig,
   updateVisionConfig
@@ -144,12 +147,12 @@ export function createDebugPanel({ sceneCtx, grid }) {
     .onChange((val) => updateVisionConfig({ motionLerp: val }));
 
   visionControllers.orbitSensitivity = gesturesFolder
-    .add(visionProxy, 'orbitSensitivity', 0.5, 10.0, 0.05)
+    .add(visionProxy, 'orbitSensitivity', 0.5, 12.0, 0.05)
     .name('Sensibilidade Giro')
     .onChange((val) => updateVisionConfig({ orbitSensitivity: val }));
 
   visionControllers.panSensitivity = gesturesFolder
-    .add(visionProxy, 'panSensitivity', 2.0, 30.0, 0.2)
+    .add(visionProxy, 'panSensitivity', 2.0, 35.0, 0.2)
     .name('Sensibilidade Mover')
     .onChange((val) => updateVisionConfig({ panSensitivity: val }));
 
@@ -163,7 +166,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
   // --- Pasta 3: Cena e Tabuleiro (+ Telemetria) ---
   const sceneFolder = gui.addFolder('Cena e Tabuleiro');
   const sceneProxy = {
-    show3DPdiMonitor: appState.visionConfig.show3DPdiMonitor,
+    gridSize: appState.gridSize,
     showGridLines: grid?.textureConfig?.showGridLines ?? true,
     showCoordinates: grid?.textureConfig?.showCoordinates ?? true,
     keyLightIntensity: sceneCtx?.lights?.keyLight?.intensity ?? 1.3,
@@ -173,13 +176,10 @@ export function createDebugPanel({ sceneCtx, grid }) {
     tensorCount: appState.runtime.tensorCount
   };
 
-  const monitorCtrl = sceneFolder
-    .add(sceneProxy, 'show3DPdiMonitor')
-    .name('Tela da Câmera na Cena')
-    .onChange((val) => {
-      updateVisionConfig({ show3DPdiMonitor: val });
-      sceneCtx?.setPdiMonitorVisible?.(val);
-    });
+  const gridSizeCtrl = sceneFolder
+    .add(sceneProxy, 'gridSize', GRID_SIZE_MIN, GRID_SIZE_MAX, 2)
+    .name('Tamanho (N × N)')
+    .onChange((val) => setGridSize(val));
 
   sceneFolder
     .add(sceneProxy, 'showGridLines')
@@ -188,7 +188,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
 
   sceneFolder
     .add(sceneProxy, 'showCoordinates')
-    .name('Coordenadas (A1–P16)')
+    .name('Coordenadas do Grid')
     .onChange((val) => grid?.redrawGridTexture?.({ showCoordinates: val }));
 
   sceneFolder
@@ -238,8 +238,11 @@ export function createDebugPanel({ sceneCtx, grid }) {
     for (const ctrl of Object.values(visionControllers)) {
       ctrl.updateDisplay();
     }
-    sceneProxy.show3DPdiMonitor = nextVision.show3DPdiMonitor;
-    monitorCtrl.updateDisplay();
+  });
+
+  const unsubGridSize = stateEvents.on('gridSize:change', (nextSize) => {
+    sceneProxy.gridSize = nextSize;
+    gridSizeCtrl.updateDisplay();
   });
 
   const unsubRuntime = stateEvents.on('runtime:change', (rt) => {
@@ -256,6 +259,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
   function dispose() {
     unsubPdi();
     unsubVision();
+    unsubGridSize();
     unsubRuntime();
     gui.destroy();
   }

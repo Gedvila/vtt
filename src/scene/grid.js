@@ -20,14 +20,20 @@ const DEFAULT_TEXTURE_CONFIG = {
 };
 
 /**
- * Converte índice de coluna (0..15) em letra estilo tabuleiro RPG (A..P).
+ * Converte índice de coluna em rótulo estilo tabuleiro RPG (A..Z, AA..AF).
  */
 function columnToLabel(index) {
-  return String.fromCharCode(65 + index);
+  let n = index;
+  let label = '';
+  while (n >= 0) {
+    label = String.fromCharCode(65 + (n % 26)) + label;
+    n = Math.floor(n / 26) - 1;
+  }
+  return label;
 }
 
 /**
- * Desenha proceduralmente a textura do grid 16x16 em um HTMLCanvasElement 2D
+ * Desenha proceduralmente a textura do grid quadrado (N x N) em um HTMLCanvasElement 2D
  * (piso base em padrão xadrez sutil, linhas secundárias/primárias e coordenadas).
  */
 function drawGridCanvas(canvas, gridSize, config) {
@@ -75,14 +81,15 @@ function drawGridCanvas(canvas, gridSize, config) {
     }
   }
 
-  // 3. Coordenadas sutis em cada célula (ex: A1..P16)
+  // 3. Coordenadas sutis em cada célula (ex: A1..P16, A1..AF32)
   if (config.showCoordinates) {
+    const fontSize = Math.max(8, Math.min(18, Math.floor(cellPx * 0.2)));
     ctx.fillStyle = config.coordColor;
-    ctx.font = `600 ${Math.max(10, Math.floor(cellPx * 0.17))}px ui-monospace, SFMono-Regular, Menlo, monospace`;
+    ctx.font = `600 ${fontSize}px ui-monospace, SFMono-Regular, Menlo, monospace`;
     ctx.textAlign = 'left';
     ctx.textBaseline = 'top';
 
-    const pad = Math.max(4, Math.floor(cellPx * 0.08));
+    const pad = Math.max(3, Math.floor(cellPx * 0.08));
     for (let row = 0; row < gridSize; row += 1) {
       for (let col = 0; col < gridSize; col += 1) {
         const label = `${columnToLabel(col)}${row + 1}`;
@@ -98,27 +105,27 @@ function drawGridCanvas(canvas, gridSize, config) {
 }
 
 /**
- * Cria o tabuleiro 16x16 no plano XZ com THREE.CanvasTexture dinâmica,
- * sistema de Raycaster com snap ao centro da célula e preview fantasma (ghost mesh).
+ * Cria o tabuleiro quadrado (N x N) no plano XZ com THREE.CanvasTexture dinâmica,
+ * suporte a redimensionamento quadrado em tempo real, Raycaster com snap ao centro
+ * da célula e preview fantasma (ghost mesh).
  */
 export function createGridSystem(scene, camera, renderer, options = {}) {
-  const gridSize = options.gridSize ?? 16;
-  const halfSize = gridSize / 2;
+  let currentGridSize = options.gridSize ?? 16;
+  let currentHalfSize = currentGridSize / 2;
   const textureConfig = { ...DEFAULT_TEXTURE_CONFIG, ...(options.textureConfig || {}) };
 
-  // Canvas procedural 1024x1024 (64px por célula em um grid 16x16)
   const gridCanvas = document.createElement('canvas');
   gridCanvas.width = 1024;
   gridCanvas.height = 1024;
-  drawGridCanvas(gridCanvas, gridSize, textureConfig);
+  drawGridCanvas(gridCanvas, currentGridSize, textureConfig);
 
   const gridTexture = new THREE.CanvasTexture(gridCanvas);
   gridTexture.colorSpace = THREE.SRGBColorSpace;
   gridTexture.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy());
   gridTexture.needsUpdate = true;
 
-  // Chão sobre PlaneGeometry(16, 16) rotacionado -PI/2 em X para alinhar ao plano XZ em y = 0
-  const groundGeometry = new THREE.PlaneGeometry(gridSize, gridSize);
+  // Chão sobre PlaneGeometry(N, N) rotacionado -PI/2 em X para alinhar ao plano XZ em y = 0
+  let groundGeometry = new THREE.PlaneGeometry(currentGridSize, currentGridSize);
   const groundMaterial = new THREE.MeshStandardMaterial({
     map: gridTexture,
     roughness: 0.88,
@@ -132,8 +139,8 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
   groundMesh.receiveShadow = true;
   scene.add(groundMesh);
 
-  // Base/moldura física discreta sob o tabuleiro (y < 0) para dar volume ao tabletop
-  const baseGeometry = new THREE.BoxGeometry(gridSize + 0.5, 0.35, gridSize + 0.5);
+  // Base/moldura física discreta sob o tabuleiro (y < 0)
+  let baseGeometry = new THREE.BoxGeometry(currentGridSize + 0.5, 0.35, currentGridSize + 0.5);
   const baseMaterial = new THREE.MeshStandardMaterial({
     color: 0x1a1f2b,
     roughness: 0.85,
@@ -164,12 +171,44 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
   let lastHit = null;
 
   /**
-   * Atualiza a CanvasTexture dinâmica do chão (suporta ajustes em tempo real via lil-gui).
+   * Atualiza a CanvasTexture dinâmica do chão.
    */
   function redrawGridTexture(partialConfig = {}) {
     Object.assign(textureConfig, partialConfig);
-    drawGridCanvas(gridCanvas, gridSize, textureConfig);
+    drawGridCanvas(gridCanvas, currentGridSize, textureConfig);
     gridTexture.needsUpdate = true;
+  }
+
+  /**
+   * Redimensiona o tabuleiro mantendo-o sempre em formato quadrado (N x N),
+   * descartando corretamente as geometrias antigas para evitar vazamento de VRAM.
+   */
+  function setGridSize(nextSize) {
+    const numeric = Number(nextSize);
+    if (!Number.isFinite(numeric)) return;
+    const clamped = Math.min(Math.max(Math.round(numeric), 8), 32);
+    const evenSize = clamped % 2 === 0 ? clamped : Math.min(clamped + 1, 32);
+
+    if (evenSize === currentGridSize) return;
+
+    currentGridSize = evenSize;
+    currentHalfSize = currentGridSize / 2;
+
+    const oldGroundGeometry = groundGeometry;
+    groundGeometry = new THREE.PlaneGeometry(currentGridSize, currentGridSize);
+    groundMesh.geometry = groundGeometry;
+    oldGroundGeometry.dispose();
+
+    const oldBaseGeometry = baseGeometry;
+    baseGeometry = new THREE.BoxGeometry(currentGridSize + 0.5, 0.35, currentGridSize + 0.5);
+    tabletopBase.geometry = baseGeometry;
+    oldBaseGeometry.dispose();
+
+    drawGridCanvas(gridCanvas, currentGridSize, textureConfig);
+    gridTexture.needsUpdate = true;
+
+    lastHit = null;
+    ghostMesh.visible = false;
   }
 
   /**
@@ -182,7 +221,6 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     const rect = renderer.domElement.getBoundingClientRect();
     if (rect.width === 0 || rect.height === 0) return null;
 
-    // Mapeamento tela -> Normalized Device Coordinates (NDC)
     pointerNdc.x = ((pointerEvent.clientX - rect.left) / rect.width) * 2 - 1;
     pointerNdc.y = -((pointerEvent.clientY - rect.top) / rect.height) * 2 + 1;
 
@@ -194,15 +232,14 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
 
     const point = hits[0].point;
 
-    // Clamp sutil no limite superior (+halfSize) para evitar Math.floor(+8) = 8 -> 8.5 fora do grid
-    const clampedX = Math.min(Math.max(point.x, -halfSize), halfSize - 1e-6);
-    const clampedZ = Math.min(Math.max(point.z, -halfSize), halfSize - 1e-6);
+    const clampedX = Math.min(Math.max(point.x, -currentHalfSize), currentHalfSize - 1e-6);
+    const clampedZ = Math.min(Math.max(point.z, -currentHalfSize), currentHalfSize - 1e-6);
 
     const snappedX = Math.floor(clampedX) + 0.5;
     const snappedZ = Math.floor(clampedZ) + 0.5;
 
-    const col = Math.floor(clampedX + halfSize);
-    const row = Math.floor(clampedZ + halfSize);
+    const col = Math.floor(clampedX + currentHalfSize);
+    const row = Math.floor(clampedZ + currentHalfSize);
 
     return {
       point,
@@ -215,9 +252,6 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     };
   }
 
-  /**
-   * Atualiza primitiva, cor e rotação do ghost mesh reaproveitando a geometria em cache.
-   */
   function setGhostConfig({ type, color, rotationY } = {}) {
     if (type && type !== ghostState.type) {
       ghostState.type = type;
@@ -236,7 +270,6 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
       ghostMesh.rotation.y = THREE.MathUtils.degToRad(rotationY);
     }
 
-    // Recalcula Y para manter a base do ghost apoiada em y = 0 caso o tipo tenha mudado
     if (lastHit) {
       ghostMesh.position.set(
         lastHit.snapped.x,
@@ -258,9 +291,6 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     lastHit = null;
   }
 
-  /**
-   * Move o ghost mesh para a célula intersectada sob o cursor.
-   */
   function updateGhostFromEvent(pointerEvent) {
     if (!ghostState.enabled) {
       ghostMesh.visible = false;
@@ -298,12 +328,17 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
   }
 
   return {
-    gridSize,
-    halfSize,
+    get gridSize() {
+      return currentGridSize;
+    },
+    get halfSize() {
+      return currentHalfSize;
+    },
     groundMesh,
     gridTexture,
     ghostMesh,
     textureConfig,
+    setGridSize,
     redrawGridTexture,
     raycastGridFromEvent,
     setGhostConfig,

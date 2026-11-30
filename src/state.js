@@ -57,10 +57,9 @@ export const initialState = {
     debounceFrames: 5,               // frames consecutivos para confirmar troca de estado (4 a 5+)
     confidenceThreshold: 0.85,       // probabilidade mínima da MLP (abaixo disso -> IDLE/NEUTRO)
     motionLerp: 0.35,                // fator de amortecimento (lerp) nos deltas da câmera
-    orbitSensitivity: 3.68,          // +15% sobre 3.2
-    panSensitivity: 13.8,            // +15% sobre 12.0
-    zoomSensitivity: 14.4,           // -20% sobre 18.0
-    show3DPdiMonitor: true           // exibe painel com CanvasTexture do OpenCV na cena 3D
+    orbitSensitivity: 4.05,          // +10% sobre 3.68
+    panSensitivity: 15.18,           // +10% sobre 13.8
+    zoomSensitivity: 14.4            // -20% sobre 18.0
   },
 
   runtime: {
@@ -225,6 +224,28 @@ export function replaceBlocksInState(newBlocks) {
 
 export function clearBlocksInState() {
   replaceBlocksInState([]);
+}
+
+export const GRID_SIZE_MIN = 8;
+export const GRID_SIZE_MAX = 32;
+
+/**
+ * Normaliza o tamanho do tabuleiro para um inteiro par em [8, 32],
+ * mantendo sempre o formato quadrado (N x N) centrado na origem.
+ */
+export function normalizeGridSize(rawSize) {
+  const numeric = Number(rawSize);
+  if (!Number.isFinite(numeric)) return 16;
+  const clamped = Math.min(Math.max(Math.round(numeric), GRID_SIZE_MIN), GRID_SIZE_MAX);
+  return clamped % 2 === 0 ? clamped : Math.min(clamped + 1, GRID_SIZE_MAX);
+}
+
+export function setGridSize(rawSize) {
+  const nextSize = normalizeGridSize(rawSize);
+  if (appState.gridSize === nextSize) return nextSize;
+  appState.gridSize = nextSize;
+  stateEvents.emit('gridSize:change', nextSize);
+  return nextSize;
 }
 
 export function updatePdiConfig(partial) {

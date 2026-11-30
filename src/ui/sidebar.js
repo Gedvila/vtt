@@ -1,4 +1,6 @@
 import {
+  GRID_SIZE_MAX,
+  GRID_SIZE_MIN,
   RPG_COLORS,
   appState,
   clearBlocksInState,
@@ -7,6 +9,7 @@ import {
   replaceBlocksInState,
   rotateInsertConfig,
   setActiveTool,
+  setGridSize,
   setTransformMode,
   stateEvents,
   updateBlockInState,
@@ -177,6 +180,23 @@ export function createSidebar(sidebarEl) {
     <!-- Seção 4: Mapa e Arquivos -->
     <section class="sidebar-section">
       <h2>4. Mapa e Arquivos</h2>
+
+      <div class="control-group">
+        <div class="label-between">
+          <label class="control-label" for="grid-size-slider">Tamanho do Tabuleiro</label>
+          <span id="grid-size-value" class="mono-value">${appState.gridSize} × ${appState.gridSize}</span>
+        </div>
+        <input
+          type="range"
+          id="grid-size-slider"
+          min="${GRID_SIZE_MIN}"
+          max="${GRID_SIZE_MAX}"
+          step="2"
+          value="${appState.gridSize}"
+          aria-label="Tamanho quadrado do tabuleiro"
+        />
+      </div>
+
       <div class="file-actions">
         <button type="button" id="btn-export-json" class="btn-secondary">Salvar Mapa</button>
         <button type="button" id="btn-import-json" class="btn-secondary">Abrir Mapa</button>
@@ -243,7 +263,9 @@ export function createSidebar(sidebarEl) {
   const editColorHexEl = sidebarEl.querySelector('#edit-color-hex');
   const deleteSelectedBtn = sidebarEl.querySelector('#btn-delete-selected');
 
-  // Arquivos e rodapé
+  // Arquivos, tabuleiro e rodapé
+  const gridSizeSliderEl = sidebarEl.querySelector('#grid-size-slider');
+  const gridSizeValEl = sidebarEl.querySelector('#grid-size-value');
   const exportBtn = sidebarEl.querySelector('#btn-export-json');
   const importBtn = sidebarEl.querySelector('#btn-import-json');
   const importFileInput = sidebarEl.querySelector('#input-import-json');
@@ -395,7 +417,11 @@ export function createSidebar(sidebarEl) {
     }
   });
 
-  // Seção 4 — Salvar / Abrir / Limpar
+  // Seção 4 — Tamanho do tabuleiro, Salvar / Abrir / Limpar
+  gridSizeSliderEl.addEventListener('input', (event) => {
+    setGridSize(Number(event.target.value));
+  });
+
   exportBtn.addEventListener('click', () => {
     const payload = downloadMapJson(appState, 'mapa-rpg-tabletop.json');
     showFeedback(`Mapa salvo (${payload.blocks.length} peças).`, 'success');
@@ -416,6 +442,9 @@ export function createSidebar(sidebarEl) {
       return;
     }
 
+    if (result.data.grid?.size) {
+      setGridSize(result.data.grid.size);
+    }
     replaceBlocksInState(result.data.blocks);
     showFeedback(
       `Mapa carregado com sucesso (${result.data.blocks.length} peças).`,
@@ -512,6 +541,12 @@ export function createSidebar(sidebarEl) {
     blockCountEl.textContent = String(appState.blocks.length);
   }
 
+  function syncGridSizeUI() {
+    const size = appState.gridSize;
+    gridSizeSliderEl.value = String(size);
+    gridSizeValEl.textContent = `${size} × ${size}`;
+  }
+
   // --- Assinaturas do EventEmitter ---
   const unsubscribers = [
     stateEvents.on('tool:change', () => {
@@ -526,7 +561,8 @@ export function createSidebar(sidebarEl) {
         syncSelectedBlockUI();
       }
     }),
-    stateEvents.on('blocks:change', syncBlockCountUI)
+    stateEvents.on('blocks:change', syncBlockCountUI),
+    stateEvents.on('gridSize:change', syncGridSizeUI)
   ];
 
   // Sincronização inicial
@@ -535,6 +571,7 @@ export function createSidebar(sidebarEl) {
   syncTransformModeUI();
   syncSelectedBlockUI();
   syncBlockCountUI();
+  syncGridSizeUI();
 
   function setHoveredCell(label) {
     hoveredCellEl.textContent = label || '—';

@@ -35,8 +35,8 @@ export function applyGestureToCamera(gestureFrame, camera, orbitControls, vision
   if (gestureFrame.state === 'IDLE') return;
 
   const { state, deltaX, deltaY, deltaZoom } = gestureFrame;
-  const orbitSensitivity = Number(visionConfig.orbitSensitivity) || 3.68;
-  const panSensitivity = Number(visionConfig.panSensitivity) || 13.8;
+  const orbitSensitivity = Number(visionConfig.orbitSensitivity) || 4.05;
+  const panSensitivity = Number(visionConfig.panSensitivity) || 15.18;
   const zoomSensitivity = Number(visionConfig.zoomSensitivity) || 14.4;
 
   if (state === 'ORBIT') {
@@ -66,14 +66,15 @@ export function applyGestureToCamera(gestureFrame, camera, orbitControls, vision
     if (deltaZoom === 0) return;
 
     // Abrir a pinça (deltaZoom > 0) aproxima a câmera (reduz o raio esférico);
-    // fechar a pinça (deltaZoom < 0) afasta a câmera, respeitando [4, 38].
+    // fechar a pinça (deltaZoom < 0) afasta a câmera, acompanhando o limite do tabuleiro.
+    const maxRadius = Math.max(MAX_RADIUS, (appState.gridSize || 16) * 2.4);
     offsetVec.copy(camera.position).sub(orbitControls.target);
     spherical.setFromVector3(offsetVec);
 
     spherical.radius = THREE.MathUtils.clamp(
       spherical.radius - deltaZoom * zoomSensitivity,
       MIN_RADIUS,
-      MAX_RADIUS
+      maxRadius
     );
 
     offsetVec.setFromSpherical(spherical);

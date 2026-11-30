@@ -3,7 +3,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 /**
  * Cria e configura a cena 3D principal (WebGLRenderer, PerspectiveCamera,
- * iluminação de 3 pontos com sombras suaves e OrbitControls), conforme Seção 6.5.
+ * iluminação de 3 pontos com sombras suaves e OrbitControls).
  */
 export function createSceneContext(container) {
   const width = container.clientWidth || window.innerWidth;
@@ -11,10 +11,10 @@ export function createSceneContext(container) {
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0x141821);
-  scene.fog = new THREE.Fog(0x141821, 42, 110);
+  scene.fog = new THREE.Fog(0x141821, 52, 135);
 
   // Câmera perspectiva inicial em (12, 12, 12) focada na origem (0, 0, 0)
-  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 150);
+  const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 180);
   camera.position.set(12, 12, 12);
   camera.lookAt(0, 0, 0);
 
@@ -30,7 +30,7 @@ export function createSceneContext(container) {
 
   container.appendChild(renderer.domElement);
 
-  // --- Iluminação de 3 fontes (Seção 6.5) ---
+  // --- Iluminação de 3 fontes ---
   const hemiLight = new THREE.HemisphereLight(0xddeeff, 0x2a2d34, 0.9);
   hemiLight.position.set(0, 20, 0);
   scene.add(hemiLight);
@@ -40,7 +40,7 @@ export function createSceneContext(container) {
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 55;
+  keyLight.shadow.camera.far = 75;
   keyLight.shadow.camera.left = -12;
   keyLight.shadow.camera.right = 12;
   keyLight.shadow.camera.top = 12;
@@ -53,7 +53,7 @@ export function createSceneContext(container) {
   fillLight.position.set(-10, 8, -10);
   scene.add(fillLight);
 
-  // --- OrbitControls (Seção 6.5) ---
+  // --- OrbitControls ---
   const orbitControls = new OrbitControls(camera, renderer.domElement);
   orbitControls.enableDamping = true;
   orbitControls.dampingFactor = 0.08;
@@ -68,115 +68,26 @@ export function createSceneContext(container) {
   blocksGroup.name = 'map-blocks';
   scene.add(blocksGroup);
 
-  // --- Monitor Tático PDI 3D (Seção 6.5: z = -9.5, y = 2.6, PlaneGeometry 3.2 x 2.4) ---
-  let pdiMonitorGroup = null;
-  let pdiMonitorTexture = null;
-  const pdiMonitorDisposables = [];
-
-  function disposePdiMonitor() {
-    if (pdiMonitorGroup) {
-      scene.remove(pdiMonitorGroup);
-      pdiMonitorGroup = null;
-    }
-    if (pdiMonitorTexture) {
-      pdiMonitorTexture.dispose();
-      pdiMonitorTexture = null;
-    }
-    while (pdiMonitorDisposables.length > 0) {
-      pdiMonitorDisposables.pop()?.dispose();
-    }
-  }
-
   /**
-   * Cria e acopla o Monitor Tático PDI 3D atrás da borda norte do tabuleiro,
-   * exibindo dinamicamente o displayCanvas processado pelo OpenCV.js via CanvasTexture.
+   * Ajusta dinamicamente o frustum de sombra, neblina e distância máxima de zoom
+   * sempre que o tamanho do tabuleiro quadrado (N x N) é alterado.
    */
-  function attachPdiMonitor(displayCanvas, visible = true) {
-    disposePdiMonitor();
-    if (!displayCanvas) return null;
+  function updateSceneForGridSize(gridSize) {
+    const size = Math.max(8, Number(gridSize) || 16);
+    const shadowExtent = Math.max(12, size * 0.72);
 
-    pdiMonitorGroup = new THREE.Group();
-    pdiMonitorGroup.name = 'pdi-tactical-monitor';
-    pdiMonitorGroup.position.set(0, 2.6, -9.5);
-    pdiMonitorGroup.visible = Boolean(visible);
+    keyLight.shadow.camera.left = -shadowExtent;
+    keyLight.shadow.camera.right = shadowExtent;
+    keyLight.shadow.camera.top = shadowExtent;
+    keyLight.shadow.camera.bottom = -shadowExtent;
+    keyLight.shadow.camera.far = Math.max(60, size * 3.5);
+    keyLight.shadow.camera.updateProjectionMatrix();
 
-    // Moldura 3D discreta
-    const frameGeom = new THREE.BoxGeometry(3.44, 2.64, 0.14);
-    const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x1c2331,
-      roughness: 0.65,
-      metalness: 0.3
-    });
-    const frameMesh = new THREE.Mesh(frameGeom, frameMat);
-    frameMesh.castShadow = true;
-    frameMesh.receiveShadow = true;
-    pdiMonitorGroup.add(frameMesh);
+    orbitControls.maxDistance = Math.max(38, size * 2.4);
 
-    // Friso superior discreto para destacar o monitor tático
-    const accentGeom = new THREE.BoxGeometry(3.44, 0.06, 0.16);
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: 0x3b82f6,
-      emissive: 0x1d4ed8,
-      emissiveIntensity: 0.55,
-      roughness: 0.4,
-      metalness: 0.2
-    });
-    const accentMesh = new THREE.Mesh(accentGeom, accentMat);
-    accentMesh.position.set(0, 1.35, 0);
-    pdiMonitorGroup.add(accentMesh);
-
-    // Suportes verticais descendo até o plano do tabuleiro (y = 0 -> local y = -2.6)
-    const legGeom = new THREE.BoxGeometry(0.14, 1.32, 0.14);
-    const leftLeg = new THREE.Mesh(legGeom, frameMat);
-    leftLeg.position.set(-1.1, -1.96, 0);
-    leftLeg.castShadow = true;
-    const rightLeg = new THREE.Mesh(legGeom, frameMat);
-    rightLeg.position.set(1.1, -1.96, 0);
-    rightLeg.castShadow = true;
-    pdiMonitorGroup.add(leftLeg, rightLeg);
-
-    // Textura dinâmica CanvasTexture alimentada pelo displayCanvas
-    pdiMonitorTexture = new THREE.CanvasTexture(displayCanvas);
-    pdiMonitorTexture.colorSpace = THREE.SRGBColorSpace;
-    pdiMonitorTexture.minFilter = THREE.LinearFilter;
-    pdiMonitorTexture.magFilter = THREE.LinearFilter;
-    pdiMonitorTexture.generateMipmaps = false;
-    pdiMonitorTexture.needsUpdate = true;
-
-    // Tela 3.2 x 2.4 (proporção 4:3 compatível com 320x240)
-    const screenGeom = new THREE.PlaneGeometry(3.2, 2.4);
-    const screenMat = new THREE.MeshBasicMaterial({
-      map: pdiMonitorTexture,
-      toneMapped: false
-    });
-    const screenMesh = new THREE.Mesh(screenGeom, screenMat);
-    screenMesh.name = 'pdi-monitor-screen';
-    screenMesh.position.set(0, 0, 0.08);
-    pdiMonitorGroup.add(screenMesh);
-
-    pdiMonitorDisposables.push(
-      frameGeom,
-      frameMat,
-      accentGeom,
-      accentMat,
-      legGeom,
-      screenGeom,
-      screenMat
-    );
-
-    scene.add(pdiMonitorGroup);
-    return { group: pdiMonitorGroup, texture: pdiMonitorTexture };
-  }
-
-  function updatePdiMonitorTexture() {
-    if (pdiMonitorTexture) {
-      pdiMonitorTexture.needsUpdate = true;
-    }
-  }
-
-  function setPdiMonitorVisible(visible) {
-    if (pdiMonitorGroup) {
-      pdiMonitorGroup.visible = Boolean(visible);
+    if (scene.fog) {
+      scene.fog.near = Math.max(45, size * 2.8);
+      scene.fog.far = Math.max(120, size * 6.5);
     }
   }
 
@@ -195,7 +106,6 @@ export function createSceneContext(container) {
 
   function dispose() {
     window.removeEventListener('resize', handleResize);
-    disposePdiMonitor();
     orbitControls.dispose();
     renderer.dispose();
     if (renderer.domElement.parentNode === container) {
@@ -214,9 +124,7 @@ export function createSceneContext(container) {
       keyLight,
       fillLight
     },
-    attachPdiMonitor,
-    updatePdiMonitorTexture,
-    setPdiMonitorVisible,
+    updateSceneForGridSize,
     handleResize,
     dispose
   };
