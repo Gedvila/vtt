@@ -136,22 +136,109 @@ export function computeGroundedY(type, scaleY = 1) {
   return (getBaseHeight(type) * scaleY) / 2;
 }
 
-function snapAxisToGrid(value, cellsCount, halfGrid) {
-  const effectiveCells = Math.min(Math.max(1, cellsCount), halfGrid * 2);
-  const halfSpan = effectiveCells / 2;
-  const minCenter = -halfGrid + halfSpan;
-  const maxCenter = halfGrid - halfSpan;
+const HALF_CELL_STEP = 0.5;
+const MIN_SCALE_FACTOR = 0.2;
+const MAX_SCALE_FACTOR = 8.0;
+const COLLISION_EPSILON = 1e-4;
 
-  const clamped = Math.min(Math.max(value, minCenter), maxCenter);
+function roundPrecision(value, decimals = 4) {
+  const factor = 10 ** decimals;
+  return Math.round(value * factor) / factor;
+}
 
-  // Blocos com largura par em células (2, 4, 6...) alinham o centro às linhas inteiras;
-  // blocos com largura ímpar (1, 3, 5...) alinham o centro ao meio da célula (k + 0.5).
-  const snapped =
-    effectiveCells % 2 === 0
-      ? Math.round(clamped)
-      : Math.floor(clamped) + 0.5;
+/**
+ * Quantiza uma dimensão física (em unidades do grid) para o múltiplo mais próximo
+ * de meia célula (0.5, 1.0, 1.5, 2.0, ...), respeitando os limites do tabuleiro
+ * e da escala permitida da primitiva.
+ */
+export function quantizeWorldDimToHalfCell(rawWorldDim, baseDim, maxGridDim = 16) {
+  const minWorld = Math.max(HALF_CELL_STEP, Math.ceil((baseDim * MIN_SCALE_FACTOR) / HALF_CELL_STEP) * HALF_CELL_STEP);
+  const maxWorld = Math.min(
+    Math.floor((baseDim * MAX_SCALE_FACTOR) / HALF_CELL_STEP) * HALF_CELL_STEP,
+    maxGridDim
+  );
+  const effectiveMax = Math.max(minWorld, maxWorld);
+  const clamped = Math.min(Math.max(rawWorldDim, minWorld), effectiveMax);
+  const snapped = Math.round(clamped / HALF_CELL_STEP) * HALF_CELL_STEP;
+  return Math.min(Math.max(snapped, minWorld), effectiveMax);
+}
 
-  return Math.min(Math.max(snapped, minCenter), maxCenter);
+/**
+ * Converte uma escala bruta { x, y, z } para que os eixos redimensionados ocupem
+ * sempre múltiplos exatos de meia célula (0.5) ou célula inteira (1.0, 1.5, 2.0...).
+ */
+export function quantizeBlockScale(type, rawScale, gridSize = 16) {
+  const meta = getPrimitiveMetadata(type);
+  const maxDim = Math.max(4, Number(gridSize) || 16);
+
+  const worldX = quantizeWorldDimToHalfCell(
+    (Number(rawScale?.x) || 1) * meta.baseSize.x,
+    meta.baseSize.x,
+    maxDim
+  );
+  const worldY = quantizeWorldDimToHalfCell(
+    (Number(rawScale?.y) || 1) * meta.baseSize.y,
+    meta.baseSize.y,
+    MAX_SCALE_FACTOR * meta.baseSize.y
+  );
+  const worldZ = quantizeWorldDimToHalfCell(
+    (Number(rawScale?.z) || 1) * meta.baseSize.z,
+    meta.baseSize.z,
+    maxDim
+  );
+
+  return {
+    x: roundPrecision(worldX / meta.baseSize.x, 4),
+    y: roundPrecision(worldY / meta.baseSize.y, 4),
+    z: roundPrecision(worldZ / meta.baseSize.z, 4)
+  };
+}
+
+/**
+ * Retorna as dimensões físicas (em unidades do grid) nos eixos locais da peça.
+ */
+export function getBlockLocalWorldDimensions(type, scale = { x: 1, y: 1, z: 1 }) {
+  const meta = getPrimitiveMetadata(type);
+  return {
+    x: roundPrecision((Number(scale?.x) || 1) * meta.baseSize.x, 3),
+    y: roundPrecision((Number(scale?.y) || 1) * meta.baseSize.y, 3),
+    z: roundPrecision((Number(scale?.z) || 1) * meta.baseSize.z, 3)
+  };
+}
+
+/**
+ * Retorna as dimensões reais ocupadas no mundo após aplicar escala e rotação Y.
+ */
+export function getBlockWorldFootprint(type, scale = { x: 1, y: 1, z: 1 }, rotationY = 0) {
+  const local = getBlockLocalWorldDimensions(type, scale);
+  const rad = THREE.MathUtils.degToRad(rotationY || 0);
+  const absCos = Math.abs(Math.cos(rad));
+  const absSin = Math.abs(Math.sin(rad));
+
+  return {
+    widthX: absCos * local.x + absSin * local.z,
+    heightY: local.y,
+    depthZ: absSin * local.x + absCos * local.z
+  };
+}
+
+function snapAxisToGrid(centerValue, worldSpan, halfGrid) {
+  const effectiveSpan = Math.min(Math.max(HALF_CELL_STEP, worldSpan), halfGrid * 2);
+  const halfSpan = effectiveSpan / 2;
+  const minLeft = -halfGrid;
+  const maxLeft = halfGrid - effectiveSpan;
+
+  const rawLeft = Math.min(Math.max(centerValue - halfSpan, minLeft), maxLeft);
+
+  // Peças de largura inteira (1.0, 2.0, 3.0...) alinham as bordas às linhas inteiras do grid;
+  // peças fracionárias de meia célula (0.5, 1.5, 2.5...) alinham em incrementos de 0.5 célula.
+  const isWholeCells = Math.abs(effectiveSpan - Math.round(effectiveSpan)) < 1e-3;
+  const snappedLeft = isWholeCells
+    ? Math.round(rawLeft)
+    : Math.round(rawLeft * 2) / 2;
+
+  const clampedLeft = Math.min(Math.max(snappedLeft, minLeft), maxLeft);
+  return roundPrecision(clampedLeft + halfSpan, 4);
 }
 
 /**
@@ -165,34 +252,142 @@ export function snapBlockPositionToGrid({
   rotationY = 0,
   gridSize = 16
 }) {
-  const meta = getPrimitiveMetadata(type);
-  const sx = Number.isFinite(scale?.x) ? scale.x : 1;
-  const sy = Number.isFinite(scale?.y) ? scale.y : 1;
-  const sz = Number.isFinite(scale?.z) ? scale.z : 1;
-
-  const sizeX = meta.baseSize.x * sx;
-  const sizeZ = meta.baseSize.z * sz;
-
-  const rad = THREE.MathUtils.degToRad(rotationY || 0);
-  const absCos = Math.abs(Math.cos(rad));
-  const absSin = Math.abs(Math.sin(rad));
-
-  const worldWidthX = absCos * sizeX + absSin * sizeZ;
-  const worldDepthZ = absSin * sizeX + absCos * sizeZ;
-
-  const cellsX = Math.max(1, Math.round(worldWidthX));
-  const cellsZ = Math.max(1, Math.round(worldDepthZ));
-
+  const footprint = getBlockWorldFootprint(type, scale, rotationY);
   const halfGrid = Math.max(4, (Number(gridSize) || 16) / 2);
+
+  // Arredonda a ocupação horizontal para múltiplos de 0.5 para alinhamento consistente
+  const alignedWidthX = Math.max(HALF_CELL_STEP, Math.round(footprint.widthX * 2) / 2);
+  const alignedDepthZ = Math.max(HALF_CELL_STEP, Math.round(footprint.depthZ * 2) / 2);
 
   const rawX = Number.isFinite(position?.x) ? position.x : 0;
   const rawZ = Number.isFinite(position?.z) ? position.z : 0;
+  const sy = Number.isFinite(scale?.y) ? scale.y : 1;
 
   return {
-    x: snapAxisToGrid(rawX, cellsX, halfGrid),
-    y: computeGroundedY(type, sy),
-    z: snapAxisToGrid(rawZ, cellsZ, halfGrid)
+    x: snapAxisToGrid(rawX, alignedWidthX, halfGrid),
+    y: roundPrecision(computeGroundedY(type, sy), 4),
+    z: snapAxisToGrid(rawZ, alignedDepthZ, halfGrid)
   };
+}
+
+/**
+ * Calcula a caixa delimitadora alinhada aos eixos (AABB 3D) de um bloco no mundo.
+ */
+export function computeBlockAABB(blockLike) {
+  const { widthX, heightY, depthZ } = getBlockWorldFootprint(
+    blockLike.type,
+    blockLike.scale,
+    blockLike.rotationY
+  );
+  const px = Number(blockLike.position?.x) || 0;
+  const py =
+    typeof blockLike.position?.y === 'number'
+      ? blockLike.position.y
+      : computeGroundedY(blockLike.type, blockLike.scale?.y ?? 1);
+  const pz = Number(blockLike.position?.z) || 0;
+
+  return {
+    minX: px - widthX / 2,
+    maxX: px + widthX / 2,
+    minY: py - heightY / 2,
+    maxY: py + heightY / 2,
+    minZ: pz - depthZ / 2,
+    maxZ: pz + depthZ / 2
+  };
+}
+
+/**
+ * Testa se duas AABBs 3D se sobrepõem (com tolerância numérica para permitir
+ * blocos perfeitamente encostados lado a lado sem falso positivo de colisão).
+ */
+export function aabbsOverlap(a, b, eps = COLLISION_EPSILON) {
+  return (
+    a.minX < b.maxX - eps &&
+    a.maxX > b.minX + eps &&
+    a.minY < b.maxY - eps &&
+    a.maxY > b.minY + eps &&
+    a.minZ < b.maxZ - eps &&
+    a.maxZ > b.minZ + eps
+  );
+}
+
+/**
+ * Verifica se um bloco candidato colide com qualquer outro bloco existente no mapa.
+ */
+export function hasBlockCollision(candidateBlock, existingBlocks, ignoreBlockId = null) {
+  if (!candidateBlock || !Array.isArray(existingBlocks) || existingBlocks.length === 0) {
+    return false;
+  }
+
+  const candidateBox = computeBlockAABB(candidateBlock);
+
+  for (const other of existingBlocks) {
+    if (!other || (ignoreBlockId !== null && other.id === ignoreBlockId)) {
+      continue;
+    }
+    const otherBox = computeBlockAABB(other);
+    if (aabbsOverlap(candidateBox, otherBox)) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Busca a posição presa ao grid mais próxima que não colida com `placedBlocks`
+ * dentro do tabuleiro `gridSize x gridSize` (usada ao reduzir o tamanho do tabuleiro).
+ * Retorna { x, y, z } ou null caso não haja espaço livre no tabuleiro.
+ */
+export function findNearestFreeGridPosition(block, placedBlocks, gridSize = 16) {
+  const initialPos = snapBlockPositionToGrid({
+    type: block.type,
+    position: block.position,
+    scale: block.scale,
+    rotationY: block.rotationY,
+    gridSize
+  });
+
+  if (!hasBlockCollision({ ...block, position: initialPos }, placedBlocks, block.id)) {
+    return initialPos;
+  }
+
+  const halfGrid = Math.max(4, (Number(gridSize) || 16) / 2);
+  const visited = new Set([`${initialPos.x},${initialPos.z}`]);
+  const maxSteps = Math.ceil(gridSize * 2);
+
+  for (let radius = 1; radius <= maxSteps; radius += 1) {
+    const offsetDist = radius * HALF_CELL_STEP;
+    for (let dx = -radius; dx <= radius; dx += 1) {
+      for (let dz = -radius; dz <= radius; dz += 1) {
+        if (Math.abs(dx) !== radius && Math.abs(dz) !== radius) continue;
+
+        const testPos = snapBlockPositionToGrid({
+          type: block.type,
+          position: {
+            x: initialPos.x + dx * HALF_CELL_STEP,
+            z: initialPos.z + dz * HALF_CELL_STEP
+          },
+          scale: block.scale,
+          rotationY: block.rotationY,
+          gridSize
+        });
+
+        const key = `${testPos.x},${testPos.z}`;
+        if (visited.has(key)) continue;
+        visited.add(key);
+
+        if (Math.abs(testPos.x) > halfGrid || Math.abs(testPos.z) > halfGrid) continue;
+
+        if (!hasBlockCollision({ ...block, position: testPos }, placedBlocks, block.id)) {
+          return testPos;
+        }
+      }
+    }
+    if (offsetDist > gridSize) break;
+  }
+
+  return null;
 }
 
 /**

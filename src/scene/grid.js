@@ -161,7 +161,8 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     type: options.initialInsertConfig?.type || 'cube',
     color: options.initialInsertConfig?.color || '#7a7f87',
     rotationY: options.initialInsertConfig?.rotationY || 0,
-    enabled: true
+    enabled: true,
+    blocked: false
   };
 
   const ghostMesh = createGhostMesh(ghostState.type, ghostState.color, ghostState.rotationY);
@@ -281,7 +282,9 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
 
     if (typeof color === 'string') {
       ghostState.color = color;
-      ghostMesh.material.color.set(color);
+      if (!ghostState.blocked) {
+        ghostMesh.material.color.set(color);
+      }
     }
 
     if (typeof rotationY === 'number') {
@@ -300,15 +303,34 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     }
   }
 
+  /**
+   * Destaca o preview fantasma em vermelho quando há colisão com uma peça existente.
+   */
+  function setGhostBlocked(blocked) {
+    const nextBlocked = Boolean(blocked);
+    if (ghostState.blocked === nextBlocked) return;
+    ghostState.blocked = nextBlocked;
+
+    if (nextBlocked) {
+      ghostMesh.material.color.set('#ef4444');
+      ghostMesh.material.opacity = 0.55;
+    } else {
+      ghostMesh.material.color.set(ghostState.color);
+      ghostMesh.material.opacity = 0.45;
+    }
+  }
+
   function setGhostEnabled(enabled) {
     ghostState.enabled = Boolean(enabled);
     if (!ghostState.enabled) {
       ghostMesh.visible = false;
+      setGhostBlocked(false);
     }
   }
 
   function hideGhost() {
     ghostMesh.visible = false;
+    setGhostBlocked(false);
     lastHit = null;
   }
 
@@ -323,6 +345,7 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
 
     if (!hit) {
       ghostMesh.visible = false;
+      setGhostBlocked(false);
       return null;
     }
 
@@ -334,7 +357,10 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     });
     ghostMesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
     ghostMesh.visible = true;
-    return hit;
+    return {
+      ...hit,
+      snappedPosition: snappedPos
+    };
   }
 
   function dispose() {
@@ -366,6 +392,7 @@ export function createGridSystem(scene, camera, renderer, options = {}) {
     redrawGridTexture,
     raycastGridFromEvent,
     setGhostConfig,
+    setGhostBlocked,
     setGhostEnabled,
     hideGhost,
     updateGhostFromEvent,

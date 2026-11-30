@@ -18,19 +18,16 @@ import {
 import {
   PRIMITIVE_CATALOG,
   PRIMITIVE_LIST,
+  getBlockLocalWorldDimensions,
+  getPrimitiveMetadata,
+  hasBlockCollision,
+  quantizeWorldDimToHalfCell,
   snapBlockPositionToGrid
 } from '../scene/blocks.js';
 import {
   downloadMapJson,
   readMapJsonFile
 } from '../storage/mapSerializer.js';
-
-const SCALE_MIN = 0.2;
-const SCALE_MAX = 8.0;
-
-function clampScale(value) {
-  return Math.min(Math.max(value, SCALE_MIN), SCALE_MAX);
-}
 
 function roundTo(value, decimals = 2) {
   const factor = 10 ** decimals;
@@ -121,24 +118,24 @@ export function createSidebar(sidebarEl) {
         </div>
 
         <div class="control-group">
-          <label class="control-label">Dimensões (Largura · Altura · Prof.)</label>
+          <label class="control-label">Dimensões (células · passo 0.5)</label>
 
           <div class="axis-row">
-            <span class="axis-tag axis-x" title="Largura">X</span>
-            <input type="range" id="scale-x-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Largura" />
-            <input type="number" id="scale-x-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor da Largura" />
+            <span class="axis-tag axis-x" title="Largura em células">X</span>
+            <input type="range" id="scale-x-slider" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Largura em células" />
+            <input type="number" id="scale-x-num" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Valor da Largura em células" />
           </div>
 
           <div class="axis-row">
-            <span class="axis-tag axis-y" title="Altura">Y</span>
-            <input type="range" id="scale-y-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Altura" />
-            <input type="number" id="scale-y-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor da Altura" />
+            <span class="axis-tag axis-y" title="Altura em células">Y</span>
+            <input type="range" id="scale-y-slider" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Altura em células" />
+            <input type="number" id="scale-y-num" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Valor da Altura em células" />
           </div>
 
           <div class="axis-row">
-            <span class="axis-tag axis-z" title="Profundidade">Z</span>
-            <input type="range" id="scale-z-slider" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Profundidade" />
-            <input type="number" id="scale-z-num" min="0.2" max="8.0" step="0.1" value="1.0" aria-label="Valor da Profundidade" />
+            <span class="axis-tag axis-z" title="Profundidade em células">Z</span>
+            <input type="range" id="scale-z-slider" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Profundidade em células" />
+            <input type="number" id="scale-z-num" min="0.5" max="8.0" step="0.5" value="1.0" aria-label="Valor da Profundidade em células" />
           </div>
         </div>
 
@@ -350,8 +347,15 @@ export function createSidebar(sidebarEl) {
     const parsed = Number.parseFloat(rawValue);
     if (!Number.isFinite(parsed)) return;
 
-    const clamped = roundTo(clampScale(parsed), 2);
-    const nextScale = { ...block.scale, [axis]: clamped };
+    const meta = getPrimitiveMetadata(block.type);
+    const baseDim = meta.baseSize[axis];
+    const maxDim = axis === 'y' ? 8.0 : Math.min(8.0, appState.gridSize);
+
+    // Quantiza sempre para múltiplos de 0.5 célula (meia célula ou célula inteira)
+    const quantizedWorldDim = quantizeWorldDimToHalfCell(parsed, baseDim, maxDim);
+    const nextAxisScale = roundTo(quantizedWorldDim / baseDim, 4);
+    const nextScale = { ...block.scale, [axis]: nextAxisScale };
+
     const snappedPos = snapBlockPositionToGrid({
       type: block.type,
       position: block.position,
@@ -360,9 +364,23 @@ export function createSidebar(sidebarEl) {
       gridSize: appState.gridSize
     });
 
-    // Sincroniza o par slider/number imediatamente
-    scaleInputs[axis].slider.value = String(clamped);
-    scaleInputs[axis].num.value = String(clamped);
+    const candidate = {
+      id: block.id,
+      type: block.type,
+      position: snappedPos,
+      scale: nextScale,
+      rotationY: block.rotationY
+    };
+
+    if (hasBlockCollision(candidate, appState.blocks, block.id)) {
+      syncSelectedBlockUI();
+      showFeedback('Não é possível redimensionar: há outra peça ocupando esse espaço.', 'error');
+      return;
+    }
+
+    // Sincroniza o par slider/number imediatamente em unidades de célula
+    scaleInputs[axis].slider.value = String(quantizedWorldDim);
+    scaleInputs[axis].num.value = String(quantizedWorldDim);
 
     updateBlockInState(
       block.id,
@@ -399,6 +417,21 @@ export function createSidebar(sidebarEl) {
       rotationY: normalized,
       gridSize: appState.gridSize
     });
+
+    const candidate = {
+      id: block.id,
+      type: block.type,
+      position: snappedPos,
+      scale: block.scale,
+      rotationY: normalized
+    };
+
+    if (hasBlockCollision(candidate, appState.blocks, block.id)) {
+      syncSelectedBlockUI();
+      showFeedback('Sem espaço livre para girar esta peça.', 'error');
+      return;
+    }
+
     updateBlockInState(
       block.id,
       {
@@ -543,8 +576,9 @@ export function createSidebar(sidebarEl) {
     editBlockTypeEl.textContent = meta ? meta.label : block.type;
     editBlockPosEl.textContent = `X:${block.position.x.toFixed(1)} Y:${block.position.y.toFixed(2)} Z:${block.position.z.toFixed(1)}`;
 
+    const dims = getBlockLocalWorldDimensions(block.type, block.scale);
     for (const axis of ['x', 'y', 'z']) {
-      const val = roundTo(block.scale[axis], 2);
+      const val = roundTo(dims[axis], 2);
       scaleInputs[axis].slider.value = String(val);
       if (document.activeElement !== scaleInputs[axis].num) {
         scaleInputs[axis].num.value = String(val);

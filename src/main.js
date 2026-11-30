@@ -121,7 +121,8 @@ function bootstrap() {
   createMapEditor({
     sceneCtx,
     grid,
-    onCellHover: (cellLabel) => sidebar.setHoveredCell(cellLabel)
+    onCellHover: (cellLabel) => sidebar.setHoveredCell(cellLabel),
+    onActionBlocked: (message) => sidebar.showFeedback(message, 'error')
   });
 
   // 6. Restauração automática do último mapa, tamanho do tabuleiro e salvamento contínuo

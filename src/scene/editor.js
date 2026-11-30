@@ -8,6 +8,7 @@ import {
   removeBlockFromState,
   rotateInsertConfig,
   setActiveTool,
+  setGridSize,
   setSelectedBlockId,
   stateEvents,
   updateBlockInState,
@@ -16,12 +17,15 @@ import {
 import {
   createBlockMesh,
   disposeBlockMesh,
+  findNearestFreeGridPosition,
+  hasBlockCollision,
+  quantizeBlockScale,
   snapBlockPositionToGrid
 } from './blocks.js';
 
-const SCALE_MIN = 0.2;
-const SCALE_MAX = 8.0;
 const CLICK_DRAG_THRESHOLD_PX = 5;
+const SELECTION_COLOR_NORMAL = 0x60a5fa;
+const SELECTION_COLOR_BLOCKED = 0xef4444;
 
 function roundValue(value, decimals = 3) {
   const factor = 10 ** decimals;
@@ -33,7 +37,12 @@ function roundValue(value, decimals = 3) {
  * o acoplamento do TransformControls (scale e translate no plano XZ), o BoxHelper
  * de destaque e a sincronização bidirecional com o AppState.
  */
-export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
+export function createMapEditor({
+  sceneCtx,
+  grid,
+  onCellHover = null,
+  onActionBlocked = null
+}) {
   const { scene, camera, renderer, orbitControls, blocksGroup } = sceneCtx;
   const domElement = renderer.domElement;
 
@@ -44,12 +53,12 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
   let selectedMesh = null;
   let isApplyingStateToMesh = false;
   let pointerDownPos = null;
+  let lastValidGridSize = appState.gridSize;
 
   // --- TransformControls (compatível com Three.js r169+ via getHelper()) ---
   const transformControls = new TransformControls(camera, domElement);
   transformControls.setSpace('local');
-  transformControls.setTranslationSnap(1);
-  transformControls.setScaleSnap(0.1);
+  transformControls.setTranslationSnap(0.5);
   const transformGizmo =
     typeof transformControls.getHelper === 'function'
       ? transformControls.getHelper()
@@ -58,10 +67,16 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
   scene.add(transformGizmo);
 
   // --- BoxHelper reutilizável para destacar o bloco selecionado ---
-  const selectionBoxHelper = new THREE.BoxHelper(new THREE.Object3D(), 0x60a5fa);
+  const selectionBoxHelper = new THREE.BoxHelper(new THREE.Object3D(), SELECTION_COLOR_NORMAL);
   selectionBoxHelper.name = 'editor-selection-box';
   selectionBoxHelper.visible = false;
   scene.add(selectionBoxHelper);
+
+  function setSelectionBoxColor(hex) {
+    if (selectionBoxHelper.material?.color) {
+      selectionBoxHelper.material.color.setHex(hex);
+    }
+  }
 
   function applyTransformMode(mode) {
     if (mode === 'translate') {
@@ -92,10 +107,13 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     if (isDragging) {
       // Cancela qualquer clique em andamento para evitar desseleção ao soltar o gizmo
       pointerDownPos = null;
+    } else {
+      setSelectionBoxColor(SELECTION_COLOR_NORMAL);
     }
   });
 
-  // Sincronização Gizmo 3D -> Mesh -> AppState -> Painel Lateral (sempre preso ao grid)
+  // Sincronização Gizmo 3D -> Mesh -> AppState -> Painel Lateral
+  // Quantiza dimensões em múltiplos de meia célula (0.5) e impede qualquer colisão/sobreposição.
   transformControls.addEventListener('objectChange', () => {
     if (isApplyingStateToMesh) return;
 
@@ -105,28 +123,57 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     const blockId = mesh.userData.blockId;
     const type = mesh.userData.type;
     const blockState = getBlockById(blockId);
-    const rotationY = blockState?.rotationY ?? THREE.MathUtils.radToDeg(mesh.rotation.y);
+    if (!blockState) return;
 
-    // 1. Limita escala nos 3 eixos ao intervalo fechado [0.2, 8.0]
-    const sx = roundValue(THREE.MathUtils.clamp(mesh.scale.x, SCALE_MIN, SCALE_MAX), 2);
-    const sy = roundValue(THREE.MathUtils.clamp(mesh.scale.y, SCALE_MIN, SCALE_MAX), 2);
-    const sz = roundValue(THREE.MathUtils.clamp(mesh.scale.z, SCALE_MIN, SCALE_MAX), 2);
-    mesh.scale.set(sx, sy, sz);
+    const rotationY = blockState.rotationY ?? THREE.MathUtils.radToDeg(mesh.rotation.y);
+
+    // 1. No modo scale, quantiza dimensões para múltiplos de 0.5 célula (meia ou inteira);
+    //    no modo translate, preserva a escala atual sem alteração.
+    const nextScale =
+      appState.transformMode === 'scale'
+        ? quantizeBlockScale(type, mesh.scale, appState.gridSize)
+        : { ...blockState.scale };
 
     // 2. Mantém o bloco sempre preso ao grid (X/Z alinhados às células e base em y = 0)
     const snappedPos = snapBlockPositionToGrid({
       type,
       position: mesh.position,
-      scale: { x: sx, y: sy, z: sz },
+      scale: nextScale,
       rotationY,
       gridSize: appState.gridSize
     });
-    mesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
 
-    // 3. Atualiza o contorno visual do bloco selecionado
+    // 3. Verifica colisão AABB 3D contra todos os demais blocos
+    const candidate = {
+      id: blockId,
+      type,
+      position: snappedPos,
+      scale: nextScale,
+      rotationY
+    };
+
+    if (hasBlockCollision(candidate, appState.blocks, blockId)) {
+      // Bloqueia sobreposição revertendo a mesh para a última posição/escala válida
+      isApplyingStateToMesh = true;
+      mesh.scale.set(blockState.scale.x, blockState.scale.y, blockState.scale.z);
+      mesh.position.set(blockState.position.x, blockState.position.y, blockState.position.z);
+      isApplyingStateToMesh = false;
+      setSelectionBoxColor(SELECTION_COLOR_BLOCKED);
+      selectionBoxHelper.setFromObject(mesh);
+      return;
+    }
+
+    setSelectionBoxColor(SELECTION_COLOR_NORMAL);
+
+    isApplyingStateToMesh = true;
+    mesh.scale.set(nextScale.x, nextScale.y, nextScale.z);
+    mesh.position.set(snappedPos.x, snappedPos.y, snappedPos.z);
+    isApplyingStateToMesh = false;
+
+    // 4. Atualiza o contorno visual do bloco selecionado
     selectionBoxHelper.setFromObject(mesh);
 
-    // 4. Propaga imediatamente ao AppState (source = 'gizmo' evita re-aplicação redundante)
+    // 5. Propaga imediatamente ao AppState (source = 'gizmo' evita re-aplicação redundante)
     updateBlockInState(
       blockId,
       {
@@ -135,7 +182,7 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
           y: roundValue(snappedPos.y, 4),
           z: roundValue(snappedPos.z, 3)
         },
-        scale: { x: sx, y: sy, z: sz }
+        scale: nextScale
       },
       'gizmo'
     );
@@ -281,39 +328,80 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     applyTransformMode(mode);
   });
 
+  function refreshGhostCollision() {
+    const lastHit = grid.getLastHit();
+    if (!lastHit || appState.activeTool !== 'insert') {
+      grid.setGhostBlocked(false);
+      return;
+    }
+
+    const { type, rotationY } = appState.insertConfig;
+    const snappedPos = snapBlockPositionToGrid({
+      type,
+      position: lastHit.point,
+      scale: { x: 1, y: 1, z: 1 },
+      rotationY,
+      gridSize: appState.gridSize
+    });
+
+    const collides = hasBlockCollision(
+      { type, position: snappedPos, scale: { x: 1, y: 1, z: 1 }, rotationY },
+      appState.blocks
+    );
+    grid.setGhostBlocked(collides);
+  }
+
   const unsubInsertConfig = stateEvents.on('insertConfig:change', (config) => {
     grid.setGhostConfig(config);
+    refreshGhostCollision();
   });
 
-  // Ao redimensionar o tabuleiro (N x N), re-alinha todos os blocos existentes dentro do novo grid
+  // Ao redimensionar o tabuleiro (N x N), acomoda todas as peças dentro do novo grid
+  // preservando snap e garantindo ausência total de colisão/sobreposição.
+  let isRevertingGridSize = false;
   const unsubGridSize = stateEvents.on('gridSize:change', (nextGridSize) => {
+    if (isRevertingGridSize) return;
+
+    const placed = [];
+    const updates = [];
+
     for (const block of appState.blocks) {
-      const snappedPos = snapBlockPositionToGrid({
-        type: block.type,
-        position: block.position,
-        scale: block.scale,
-        rotationY: block.rotationY,
-        gridSize: nextGridSize
-      });
+      const freePos = findNearestFreeGridPosition(block, placed, nextGridSize);
+      if (!freePos) {
+        // Não há espaço livre sem colisão para todas as peças: reverte para o tamanho anterior
+        isRevertingGridSize = true;
+        setGridSize(lastValidGridSize);
+        isRevertingGridSize = false;
+        onActionBlocked?.(
+          'Tabuleiro muito pequeno para acomodar todas as peças sem sobreposição.'
+        );
+        return;
+      }
+
+      const nextBlock = {
+        ...block,
+        position: {
+          x: roundValue(freePos.x, 3),
+          y: roundValue(freePos.y, 4),
+          z: roundValue(freePos.z, 3)
+        }
+      };
+      placed.push(nextBlock);
 
       const changed =
-        Math.abs(snappedPos.x - block.position.x) > 1e-4 ||
-        Math.abs(snappedPos.y - block.position.y) > 1e-4 ||
-        Math.abs(snappedPos.z - block.position.z) > 1e-4;
+        Math.abs(nextBlock.position.x - block.position.x) > 1e-4 ||
+        Math.abs(nextBlock.position.y - block.position.y) > 1e-4 ||
+        Math.abs(nextBlock.position.z - block.position.z) > 1e-4;
 
       if (changed) {
-        updateBlockInState(
-          block.id,
-          {
-            position: {
-              x: roundValue(snappedPos.x, 3),
-              y: roundValue(snappedPos.y, 4),
-              z: roundValue(snappedPos.z, 3)
-            }
-          },
-          'gridResize'
-        );
+        updates.push({ id: block.id, position: nextBlock.position });
       }
+    }
+
+    lastValidGridSize = nextGridSize;
+
+    for (const item of updates) {
+      updateBlockInState(item.id, { position: item.position }, 'gridResize');
     }
   });
 
@@ -322,6 +410,16 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
     if (appState.activeTool === 'insert') {
       const hit = grid.updateGhostFromEvent(event);
       onCellHover?.(hit ? hit.cell.label : null);
+      if (hit?.snappedPosition) {
+        const { type, rotationY } = appState.insertConfig;
+        const collides = hasBlockCollision(
+          { type, position: hit.snappedPosition, scale: { x: 1, y: 1, z: 1 }, rotationY },
+          appState.blocks
+        );
+        grid.setGhostBlocked(collides);
+      } else {
+        grid.setGhostBlocked(false);
+      }
     } else {
       onCellHover?.(null);
     }
@@ -368,8 +466,7 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
         gridSize: appState.gridSize
       });
 
-      addBlockToState({
-        id: generateBlockId(),
+      const candidate = {
         type,
         position: {
           x: roundValue(snappedPos.x, 3),
@@ -377,9 +474,21 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
           z: roundValue(snappedPos.z, 3)
         },
         scale: { x: 1.0, y: 1.0, z: 1.0 },
-        rotationY,
+        rotationY
+      };
+
+      if (hasBlockCollision(candidate, appState.blocks)) {
+        grid.setGhostBlocked(true);
+        onActionBlocked?.('Espaço ocupado por outra peça.');
+        return;
+      }
+
+      addBlockToState({
+        id: generateBlockId(),
+        ...candidate,
         color
       });
+      grid.setGhostBlocked(true);
       return;
     }
 
@@ -442,6 +551,20 @@ export function createMapEditor({ sceneCtx, grid, onCellHover = null }) {
             rotationY: nextRotationY,
             gridSize: appState.gridSize
           });
+
+          const candidate = {
+            id: selected.id,
+            type: selected.type,
+            position: snappedPos,
+            scale: selected.scale,
+            rotationY: nextRotationY
+          };
+
+          if (hasBlockCollision(candidate, appState.blocks, selected.id)) {
+            onActionBlocked?.('Sem espaço livre para girar esta peça.');
+            return;
+          }
+
           updateBlockInState(
             selected.id,
             {
