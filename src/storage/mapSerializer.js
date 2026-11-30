@@ -86,7 +86,7 @@ export function validateMapPayload(jsonObj) {
     return {
       valid: false,
       data: null,
-      error: 'Arquivo JSON inválido: o conteúdo raiz deve ser um objeto.'
+      error: 'Arquivo inválido: este arquivo não contém um mapa válido.'
     };
   }
 
@@ -94,7 +94,7 @@ export function validateMapPayload(jsonObj) {
     return {
       valid: false,
       data: null,
-      error: `Versão de schema não suportada ("${String(jsonObj.schemaVersion)}"). Esperado: "${MAP_SCHEMA_VERSION}".`
+      error: `Versão de mapa não suportada ("${String(jsonObj.schemaVersion)}"). Use um arquivo compatível com a versão ${MAP_SCHEMA_VERSION}.`
     };
   }
 
@@ -102,7 +102,7 @@ export function validateMapPayload(jsonObj) {
     return {
       valid: false,
       data: null,
-      error: 'Estrutura inválida: o campo "blocks" deve ser um array.'
+      error: 'Arquivo de mapa inválido: a lista de peças está ausente ou corrompida.'
     };
   }
 
@@ -111,17 +111,17 @@ export function validateMapPayload(jsonObj) {
 
   for (let i = 0; i < jsonObj.blocks.length; i += 1) {
     const raw = jsonObj.blocks[i];
-    const prefix = `Bloco #${i + 1}`;
+    const prefix = `Peça #${i + 1}`;
 
     if (!raw || typeof raw !== 'object') {
-      return { valid: false, data: null, error: `${prefix}: item deve ser um objeto.` };
+      return { valid: false, data: null, error: `${prefix}: formato inválido.` };
     }
 
     if (!VALID_BLOCK_TYPES.includes(raw.type)) {
       return {
         valid: false,
         data: null,
-        error: `${prefix}: tipo "${String(raw.type)}" inválido. Permitidos: ${VALID_BLOCK_TYPES.join(', ')}.`
+        error: `${prefix}: tipo de peça desconhecido ("${String(raw.type)}").`
       };
     }
 
@@ -129,7 +129,7 @@ export function validateMapPayload(jsonObj) {
       return {
         valid: false,
         data: null,
-        error: `${prefix}: "position" deve conter x, y e z numéricos finitos.`
+        error: `${prefix}: posição inválida no arquivo.`
       };
     }
 
@@ -137,7 +137,7 @@ export function validateMapPayload(jsonObj) {
       return {
         valid: false,
         data: null,
-        error: `${prefix}: "scale" deve conter x, y e z numéricos finitos.`
+        error: `${prefix}: dimensões inválidas no arquivo.`
       };
     }
 
@@ -145,7 +145,7 @@ export function validateMapPayload(jsonObj) {
       return {
         valid: false,
         data: null,
-        error: `${prefix}: "rotationY" deve ser um número finito em graus.`
+        error: `${prefix}: ângulo de giro inválido no arquivo.`
       };
     }
 
@@ -153,7 +153,7 @@ export function validateMapPayload(jsonObj) {
       return {
         valid: false,
         data: null,
-        error: `${prefix}: "color" ("${String(raw.color)}") deve ser um hexadecimal válido no formato #RRGGBB.`
+        error: `${prefix}: cor inválida ("${String(raw.color)}").`
       };
     }
 
@@ -265,7 +265,7 @@ export async function readMapJsonFile(file) {
     return {
       valid: false,
       data: null,
-      error: `Falha ao ler JSON: ${err instanceof Error ? err.message : 'arquivo malformado.'}`
+      error: 'Não foi possível ler o arquivo selecionado. Verifique se é um mapa válido.'
     };
   }
 }

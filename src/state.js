@@ -37,12 +37,12 @@ export const initialState = {
 
   pdiConfig: {
     enabled: true,
-    displayMode: 'preprocessed',     // 'original' | 'equalized' | 'blurred' | 'edges' | 'preprocessed'
+    displayMode: 'original',         // 'original' | 'equalized' | 'blurred' | 'edges' | 'preprocessed'
     enableCLAHE: true,
     claheClipLimit: 2.0,             // 1.0 a 6.0
     blurType: 'gaussian',            // 'gaussian' | 'bilateral'
     blurKernel: 5,                   // ímpar: 3, 5, 7, 9
-    enableEdgesOverlay: true,
+    enableEdgesOverlay: false,
     cannyLow: 60,                    // 10 a 200
     cannyHigh: 140,                  // 50 a 300
     morphKernelSize: 3,              // ímpar: 3, 5, 7
