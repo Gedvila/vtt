@@ -16,8 +16,8 @@ const DEFAULT_TEXTURE_CONFIG = {
   primaryLineColor: 'rgba(148, 163, 184, 0.52)',
   axisLineColor: 'rgba(96, 165, 250, 0.55)',
   coordColor: 'rgba(203, 213, 225, 0.35)',
-  showGridLines: true,
-  showCoordinates: true,
+  showGridLines: false,
+  showCoordinates: false,
   majorStep: 4
 };
 

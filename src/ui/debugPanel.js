@@ -3,23 +3,67 @@ import {
   GRID_SIZE_MAX,
   GRID_SIZE_MIN,
   appState,
+  initialState,
   setGridSize,
   stateEvents,
   updatePdiConfig,
   updateVisionConfig
 } from '../state.js';
 
+const SENSITIVITY_PREFS_KEY = 'rpg_tabletop_3d_sensitivity_v1';
+
+function loadSensitivityPrefs() {
+  try {
+    const raw = window.localStorage.getItem(SENSITIVITY_PREFS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const next = {};
+    if (Number.isFinite(parsed?.orbitSensitivity)) {
+      next.orbitSensitivity = Math.min(Math.max(parsed.orbitSensitivity, 0.5), 12.0);
+    }
+    if (Number.isFinite(parsed?.panSensitivity)) {
+      next.panSensitivity = Math.min(Math.max(parsed.panSensitivity, 2.0), 35.0);
+    }
+    if (Number.isFinite(parsed?.zoomSensitivity)) {
+      next.zoomSensitivity = Math.min(Math.max(parsed.zoomSensitivity, 4.0), 30.0);
+    }
+    return Object.keys(next).length > 0 ? next : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveSensitivityPrefs(visionConfig) {
+  try {
+    window.localStorage.setItem(
+      SENSITIVITY_PREFS_KEY,
+      JSON.stringify({
+        orbitSensitivity: visionConfig.orbitSensitivity,
+        panSensitivity: visionConfig.panSensitivity,
+        zoomSensitivity: visionConfig.zoomSensitivity
+      })
+    );
+  } catch {
+    // Ignora falha caso localStorage esteja indisponível
+  }
+}
+
 /**
- * Painel recolhível de ajustes avançados no canto superior direito (3 pastas):
- * 1. Aprimoramento da Câmera (opera nos bastidores por padrão)
- * 2. Controle por Gestos (suavização, confirmação, intervalo e sensibilidades)
- * 3. Cena e Tabuleiro (tela da câmera, grid, iluminação e telemetria de memória)
- *
- * Inicia fechado para manter a interface limpa ao usuário final.
+ * Painel lateral direito recolhível (4 abas):
+ * 1. Sensibilidade dos Gestos (Orbitar, Mover Mapa e Zoom — com salvamento de preferências)
+ * 2. Controle por Gestos (ativação, suavização, confirmação, confiança e amortecimento)
+ * 3. Cena e Tabuleiro (tamanho N x N, linhas, coordenadas, luz e telemetria)
+ * 4. Aprimoramento da Câmera (opera nos bastidores por padrão)
  */
 export function createDebugPanel({ sceneCtx, grid }) {
+  // Restaura preferências salvas de sensibilidade do usuário (se existirem)
+  const savedPrefs = loadSensitivityPrefs();
+  if (savedPrefs) {
+    updateVisionConfig(savedPrefs);
+  }
+
   const gui = new GUI({
-    title: 'Ajustes Avançados',
+    title: 'Preferências e Ajustes',
     width: 280
   });
 
@@ -28,7 +72,149 @@ export function createDebugPanel({ sceneCtx, grid }) {
   gui.domElement.style.right = '12px';
   gui.domElement.style.zIndex = '35';
 
-  // --- Pasta 1: Aprimoramento da Câmera ---
+  // --- Aba 1: Sensibilidade dos Gestos (Orbitar, Mover e Zoom) ---
+  const sensitivityFolder = gui.addFolder('Sensibilidade dos Gestos');
+  const sensitivityProxy = {
+    orbitSensitivity: appState.visionConfig.orbitSensitivity,
+    panSensitivity: appState.visionConfig.panSensitivity,
+    zoomSensitivity: appState.visionConfig.zoomSensitivity,
+    resetDefaults: () => {
+      const defaults = {
+        orbitSensitivity: initialState.visionConfig.orbitSensitivity,
+        panSensitivity: initialState.visionConfig.panSensitivity,
+        zoomSensitivity: initialState.visionConfig.zoomSensitivity
+      };
+      updateVisionConfig(defaults);
+      saveSensitivityPrefs(appState.visionConfig);
+    }
+  };
+
+  const sensitivityControllers = {};
+
+  sensitivityControllers.orbitSensitivity = sensitivityFolder
+    .add(sensitivityProxy, 'orbitSensitivity', 0.5, 12.0, 0.05)
+    .name('Orbitar')
+    .onChange((val) => {
+      updateVisionConfig({ orbitSensitivity: val });
+      saveSensitivityPrefs(appState.visionConfig);
+    });
+
+  sensitivityControllers.panSensitivity = sensitivityFolder
+    .add(sensitivityProxy, 'panSensitivity', 2.0, 35.0, 0.2)
+    .name('Mover Mapa')
+    .onChange((val) => {
+      updateVisionConfig({ panSensitivity: val });
+      saveSensitivityPrefs(appState.visionConfig);
+    });
+
+  sensitivityControllers.zoomSensitivity = sensitivityFolder
+    .add(sensitivityProxy, 'zoomSensitivity', 4.0, 30.0, 0.2)
+    .name('Zoom')
+    .onChange((val) => {
+      updateVisionConfig({ zoomSensitivity: val });
+      saveSensitivityPrefs(appState.visionConfig);
+    });
+
+  sensitivityFolder.add(sensitivityProxy, 'resetDefaults').name('Restaurar Padrões');
+  sensitivityFolder.open();
+
+  // --- Aba 2: Controle por Gestos ---
+  const gesturesFolder = gui.addFolder('Controle por Gestos');
+  const visionProxy = { ...appState.visionConfig };
+  const visionControllers = {};
+
+  visionControllers.gesturesEnabled = gesturesFolder
+    .add(visionProxy, 'gesturesEnabled')
+    .name('Gestos Ativos')
+    .onChange((val) => updateVisionConfig({ gesturesEnabled: val }));
+
+  visionControllers.inferenceInterval = gesturesFolder
+    .add(visionProxy, 'inferenceInterval', 1, 4, 1)
+    .name('Intervalo de Leitura')
+    .onChange((val) => updateVisionConfig({ inferenceInterval: Number(val) }));
+
+  visionControllers.emaAlpha = gesturesFolder
+    .add(visionProxy, 'emaAlpha', 0.05, 0.8, 0.01)
+    .name('Suavização')
+    .onChange((val) => updateVisionConfig({ emaAlpha: val }));
+
+  visionControllers.debounceFrames = gesturesFolder
+    .add(visionProxy, 'debounceFrames', 1, 15, 1)
+    .name('Quadros p/ Confirmar')
+    .onChange((val) => updateVisionConfig({ debounceFrames: Number(val) }));
+
+  visionControllers.confidenceThreshold = gesturesFolder
+    .add(visionProxy, 'confidenceThreshold', 0.5, 0.98, 0.01)
+    .name('Confiança Mínima')
+    .onChange((val) => updateVisionConfig({ confidenceThreshold: val }));
+
+  visionControllers.motionLerp = gesturesFolder
+    .add(visionProxy, 'motionLerp', 0.08, 1.0, 0.02)
+    .name('Amortecimento')
+    .onChange((val) => updateVisionConfig({ motionLerp: val }));
+
+  gesturesFolder.close();
+
+  // --- Aba 3: Cena e Tabuleiro (+ Telemetria) ---
+  const sceneFolder = gui.addFolder('Cena e Tabuleiro');
+  const sceneProxy = {
+    gridSize: appState.gridSize,
+    showGridLines: grid?.textureConfig?.showGridLines ?? false,
+    showCoordinates: grid?.textureConfig?.showCoordinates ?? false,
+    keyLightIntensity: sceneCtx?.lights?.keyLight?.intensity ?? 1.3,
+    visionStatus: appState.runtime.opencvReady ? 'Ativo' : 'Iniciando...',
+    handStatus: appState.runtime.tfReady ? 'Ativa' : 'Carregando...',
+    classifierMode: appState.runtime.classifierMode === 'mlp' ? 'Calibrado' : 'Padrão',
+    tensorCount: appState.runtime.tensorCount
+  };
+
+  const gridSizeCtrl = sceneFolder
+    .add(sceneProxy, 'gridSize', GRID_SIZE_MIN, GRID_SIZE_MAX, 2)
+    .name('Tamanho (N × N)')
+    .onChange((val) => setGridSize(val));
+
+  sceneFolder
+    .add(sceneProxy, 'showGridLines')
+    .name('Linhas do Tabuleiro')
+    .onChange((val) => grid?.redrawGridTexture?.({ showGridLines: val }));
+
+  sceneFolder
+    .add(sceneProxy, 'showCoordinates')
+    .name('Coordenadas do Grid')
+    .onChange((val) => grid?.redrawGridTexture?.({ showCoordinates: val }));
+
+  sceneFolder
+    .add(sceneProxy, 'keyLightIntensity', 0.2, 2.5, 0.05)
+    .name('Brilho da Luz')
+    .onChange((val) => {
+      if (sceneCtx?.lights?.keyLight) {
+        sceneCtx.lights.keyLight.intensity = val;
+      }
+    });
+
+  const visionStatusCtrl = sceneFolder
+    .add(sceneProxy, 'visionStatus')
+    .name('Processamento')
+    .disable();
+
+  const handStatusCtrl = sceneFolder
+    .add(sceneProxy, 'handStatus')
+    .name('Leitura de Mão')
+    .disable();
+
+  const classifierModeCtrl = sceneFolder
+    .add(sceneProxy, 'classifierMode')
+    .name('Reconhecimento')
+    .disable();
+
+  const tensorCountCtrl = sceneFolder
+    .add(sceneProxy, 'tensorCount')
+    .name('Memória (Tensores)')
+    .disable();
+
+  sceneFolder.close();
+
+  // --- Aba 4: Aprimoramento da Câmera ---
   const imageFolder = gui.addFolder('Aprimoramento da Câmera');
   const pdiProxy = { ...appState.pdiConfig };
   const pdiControllers = {};
@@ -111,118 +297,7 @@ export function createDebugPanel({ sceneCtx, grid }) {
 
   imageFolder.close();
 
-  // --- Pasta 2: Controle por Gestos ---
-  const gesturesFolder = gui.addFolder('Controle por Gestos');
-  const visionProxy = { ...appState.visionConfig };
-  const visionControllers = {};
-
-  visionControllers.gesturesEnabled = gesturesFolder
-    .add(visionProxy, 'gesturesEnabled')
-    .name('Gestos Ativos')
-    .onChange((val) => updateVisionConfig({ gesturesEnabled: val }));
-
-  visionControllers.inferenceInterval = gesturesFolder
-    .add(visionProxy, 'inferenceInterval', 1, 4, 1)
-    .name('Intervalo de Leitura')
-    .onChange((val) => updateVisionConfig({ inferenceInterval: Number(val) }));
-
-  visionControllers.emaAlpha = gesturesFolder
-    .add(visionProxy, 'emaAlpha', 0.05, 0.8, 0.01)
-    .name('Suavização')
-    .onChange((val) => updateVisionConfig({ emaAlpha: val }));
-
-  visionControllers.debounceFrames = gesturesFolder
-    .add(visionProxy, 'debounceFrames', 1, 15, 1)
-    .name('Quadros p/ Confirmar')
-    .onChange((val) => updateVisionConfig({ debounceFrames: Number(val) }));
-
-  visionControllers.confidenceThreshold = gesturesFolder
-    .add(visionProxy, 'confidenceThreshold', 0.5, 0.98, 0.01)
-    .name('Confiança Mínima')
-    .onChange((val) => updateVisionConfig({ confidenceThreshold: val }));
-
-  visionControllers.motionLerp = gesturesFolder
-    .add(visionProxy, 'motionLerp', 0.08, 1.0, 0.02)
-    .name('Amortecimento')
-    .onChange((val) => updateVisionConfig({ motionLerp: val }));
-
-  visionControllers.orbitSensitivity = gesturesFolder
-    .add(visionProxy, 'orbitSensitivity', 0.5, 12.0, 0.05)
-    .name('Sensibilidade Giro')
-    .onChange((val) => updateVisionConfig({ orbitSensitivity: val }));
-
-  visionControllers.panSensitivity = gesturesFolder
-    .add(visionProxy, 'panSensitivity', 2.0, 35.0, 0.2)
-    .name('Sensibilidade Mover')
-    .onChange((val) => updateVisionConfig({ panSensitivity: val }));
-
-  visionControllers.zoomSensitivity = gesturesFolder
-    .add(visionProxy, 'zoomSensitivity', 4.0, 30.0, 0.2)
-    .name('Sensibilidade Zoom')
-    .onChange((val) => updateVisionConfig({ zoomSensitivity: val }));
-
-  gesturesFolder.close();
-
-  // --- Pasta 3: Cena e Tabuleiro (+ Telemetria) ---
-  const sceneFolder = gui.addFolder('Cena e Tabuleiro');
-  const sceneProxy = {
-    gridSize: appState.gridSize,
-    showGridLines: grid?.textureConfig?.showGridLines ?? true,
-    showCoordinates: grid?.textureConfig?.showCoordinates ?? true,
-    keyLightIntensity: sceneCtx?.lights?.keyLight?.intensity ?? 1.3,
-    visionStatus: appState.runtime.opencvReady ? 'Ativo' : 'Iniciando...',
-    handStatus: appState.runtime.tfReady ? 'Ativa' : 'Carregando...',
-    classifierMode: appState.runtime.classifierMode === 'mlp' ? 'Calibrado' : 'Padrão',
-    tensorCount: appState.runtime.tensorCount
-  };
-
-  const gridSizeCtrl = sceneFolder
-    .add(sceneProxy, 'gridSize', GRID_SIZE_MIN, GRID_SIZE_MAX, 2)
-    .name('Tamanho (N × N)')
-    .onChange((val) => setGridSize(val));
-
-  sceneFolder
-    .add(sceneProxy, 'showGridLines')
-    .name('Linhas do Tabuleiro')
-    .onChange((val) => grid?.redrawGridTexture?.({ showGridLines: val }));
-
-  sceneFolder
-    .add(sceneProxy, 'showCoordinates')
-    .name('Coordenadas do Grid')
-    .onChange((val) => grid?.redrawGridTexture?.({ showCoordinates: val }));
-
-  sceneFolder
-    .add(sceneProxy, 'keyLightIntensity', 0.2, 2.5, 0.05)
-    .name('Brilho da Luz')
-    .onChange((val) => {
-      if (sceneCtx?.lights?.keyLight) {
-        sceneCtx.lights.keyLight.intensity = val;
-      }
-    });
-
-  const visionStatusCtrl = sceneFolder
-    .add(sceneProxy, 'visionStatus')
-    .name('Processamento')
-    .disable();
-
-  const handStatusCtrl = sceneFolder
-    .add(sceneProxy, 'handStatus')
-    .name('Leitura de Mão')
-    .disable();
-
-  const classifierModeCtrl = sceneFolder
-    .add(sceneProxy, 'classifierMode')
-    .name('Reconhecimento')
-    .disable();
-
-  const tensorCountCtrl = sceneFolder
-    .add(sceneProxy, 'tensorCount')
-    .name('Memória (Tensores)')
-    .disable();
-
-  sceneFolder.close();
-
-  // Mantém o painel recolhido por padrão para não poluir a tela do usuário
+  // Mantém o painel principal recolhido por padrão para manter a cena limpa
   gui.close();
 
   // --- Sincronização AppState -> Painel ---
@@ -236,6 +311,12 @@ export function createDebugPanel({ sceneCtx, grid }) {
   const unsubVision = stateEvents.on('visionConfig:change', (nextVision) => {
     Object.assign(visionProxy, nextVision);
     for (const ctrl of Object.values(visionControllers)) {
+      ctrl.updateDisplay();
+    }
+    sensitivityProxy.orbitSensitivity = nextVision.orbitSensitivity;
+    sensitivityProxy.panSensitivity = nextVision.panSensitivity;
+    sensitivityProxy.zoomSensitivity = nextVision.zoomSensitivity;
+    for (const ctrl of Object.values(sensitivityControllers)) {
       ctrl.updateDisplay();
     }
   });
@@ -267,9 +348,10 @@ export function createDebugPanel({ sceneCtx, grid }) {
   return {
     gui,
     folders: {
-      pdi: imageFolder,
+      sensitivity: sensitivityFolder,
       gestures: gesturesFolder,
-      scene: sceneFolder
+      scene: sceneFolder,
+      pdi: imageFolder
     },
     dispose
   };
